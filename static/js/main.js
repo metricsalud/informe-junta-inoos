@@ -14,8 +14,20 @@ document.addEventListener('DOMContentLoaded', () => {
   const progressContainer = document.getElementById('progress-container');
   const progressFill = document.getElementById('progress-fill');
 
-  let currentExcelPath = "BD pacientes Inoos SEPTIEMBRE 2026 .xlsx";
+  let currentExcelPath = null;
   let lastGeneratedFilename = null;
+  let monthlyRegistry = {};
+
+  // Referencias a los elementos dinámicos de gestión mensual
+  const monthStatusCard = document.getElementById('month-status-card');
+  const monthCardBadgeStatus = document.getElementById('month-card-badge-status');
+  const monthCardTitle = document.getElementById('month-card-title');
+  const monthRecordsBadge = document.getElementById('month-records-badge');
+  const monthFilenameText = document.getElementById('month-filename-text');
+  const monthActionsBar = document.getElementById('month-actions-bar');
+  const btnModifyBase = document.getElementById('btn-modify-base');
+  const btnDeleteBase = document.getElementById('btn-delete-base');
+  const fileDisplayDesc = document.getElementById('file-display-desc');
 
   function logTerminal(message, type = 'info') {
     const line = document.createElement('div');
@@ -52,45 +64,214 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   initThemeToggle();
 
-  // 1. Cargar lista de archivos disponibles en el servidor
+  // Función para actualizar la tarjeta de estado del mes seleccionado
+  function updateMonthCard(mes, ano) {
+    if (!monthStatusCard) return;
+    const key = `${ano}_${mes.toLowerCase()}`;
+    const base = monthlyRegistry[key];
+
+    if (monthCardTitle) monthCardTitle.textContent = `${mes} ${ano}`;
+
+    if (base && base.filepath) {
+      monthStatusCard.className = 'month-status-card loaded';
+      if (monthCardBadgeStatus) {
+        monthCardBadgeStatus.innerHTML = `<i class="fa-solid fa-circle-check"></i> Base registrada para <span id="month-card-title">${mes} ${ano}</span>`;
+        monthCardBadgeStatus.style.color = '#10B981';
+      }
+      if (monthRecordsBadge) {
+        monthRecordsBadge.style.display = 'inline-block';
+        monthRecordsBadge.textContent = base.total_registros ? `${Number(base.total_registros).toLocaleString()} pacientes` : 'Cargada';
+      }
+      if (monthFilenameText) monthFilenameText.textContent = base.filename;
+      if (monthActionsBar) monthActionsBar.style.display = 'flex';
+      if (fileDisplayName) fileDisplayName.textContent = base.filename;
+      if (fileDisplayDesc) fileDisplayDesc.textContent = `Para modificar o reemplazar la base de ${mes} ${ano}, arrastra un nuevo archivo o haz clic en examinar.`;
+      currentExcelPath = base.filepath;
+    } else {
+      monthStatusCard.className = 'month-status-card empty';
+      if (monthCardBadgeStatus) {
+        monthCardBadgeStatus.innerHTML = `<i class="fa-solid fa-circle-info"></i> No hay base registrada para <span id="month-card-title">${mes} ${ano}</span>`;
+        monthCardBadgeStatus.style.color = '#F59E0B';
+      }
+      if (monthRecordsBadge) monthRecordsBadge.style.display = 'none';
+      if (monthFilenameText) monthFilenameText.textContent = `Sin archivo registrado aún para este periodo`;
+      if (monthActionsBar) monthActionsBar.style.display = 'none';
+      if (fileDisplayName) fileDisplayName.textContent = `Cargar base para ${mes} ${ano}`;
+      if (fileDisplayDesc) fileDisplayDesc.textContent = `Arrastra el archivo Excel (.xlsx) de ${mes} ${ano} o haz clic para examinar.`;
+      currentExcelPath = null;
+    }
+  }
+
+  // 1. Cargar lista de archivos y catálogo mensual (con auto-restauración desde IndexedDB)
   async function loadAvailableFiles() {
     try {
-      const res = await fetch('/api/files');
-      const data = await res.json();
-      if (data.status === 'success' && selectActiveFile) {
-        selectActiveFile.innerHTML = '';
-        if (filesBadge) {
-          filesBadge.textContent = `${data.files.length} disponible${data.files.length !== 1 ? 's' : ''}`;
-        }
-        
-        data.files.forEach(f => {
-          const opt = document.createElement('option');
-          opt.value = f.filepath;
-          opt.textContent = `${f.filename} (${f.mes} ${f.ano})`;
-          if (f.filepath === currentExcelPath || f.filename === currentExcelPath) {
-            opt.selected = true;
+      let res = await fetch('/api/files');
+      let data = await res.json();
+      
+      // Si el servidor no tiene archivos (p. ej. tras reinicio en Render),
+      // restaurar todas las bases guardadas en el IndexedDB del navegador
+      if ((!data.files || data.files.length === 0) && typeof getAllFilesFromClientStorage === 'function') {
+        const localFiles = await getAllFilesFromClientStorage();
+        if (localFiles && localFiles.length > 0) {
+          logTerminal(`Restaurando ${localFiles.length} base(s) previamente cargadas en este navegador...`, 'info');
+          for (const item of localFiles) {
+            await restoreFileToServer(item, (m) => logTerminal(m, 'info'));
           }
-          selectActiveFile.appendChild(opt);
-        });
+          res = await fetch('/api/files');
+          data = await res.json();
+          logTerminal(`[OK] Bases restauradas con éxito en el servidor.`, 'success');
+        }
       }
+
+      if (data.status === 'success') {
+        monthlyRegistry = data.monthly_registry || {};
+
+        if (selectActiveFile) {
+          selectActiveFile.innerHTML = '';
+          if (filesBadge) {
+            filesBadge.textContent = `${data.files.length} mes${data.files.length !== 1 ? 'es' : ''} registrado${data.files.length !== 1 ? 's' : ''}`;
+          }
+
+          data.files.forEach(f => {
+            const opt = document.createElement('option');
+            opt.value = f.filepath;
+            opt.dataset.mes = f.mes;
+            opt.dataset.ano = f.ano;
+            const regCount = f.total_registros ? ` (${Number(f.total_registros).toLocaleString()} pac.)` : '';
+            opt.textContent = `📅 ${f.mes} ${f.ano}: ${f.filename}${regCount}`;
+            if (currentExcelPath && f.filepath === currentExcelPath) {
+              opt.selected = true;
+            }
+            selectActiveFile.appendChild(opt);
+          });
+        }
+
+        // Determinar qué mes y archivo activar
+        const curMes = selectMes ? selectMes.value : (data.active ? data.active.mes : 'Octubre');
+        const curAno = inputAno ? (parseInt(inputAno.value) || 2026) : (data.active ? data.active.ano : 2026);
+        const curKey = `${curAno}_${curMes.toLowerCase()}`;
+
+        if (monthlyRegistry[curKey]) {
+          const item = monthlyRegistry[curKey];
+          currentExcelPath = item.filepath;
+          updateMonthCard(curMes, curAno);
+        } else if (data.active && data.active.filepath) {
+          currentExcelPath = data.active.filepath;
+          if (selectMes && data.active.mes) selectMes.value = data.active.mes;
+          if (inputAno && data.active.ano) inputAno.value = data.active.ano;
+          updateMonthCard(data.active.mes, data.active.ano);
+        } else {
+          updateMonthCard(curMes, curAno);
+        }
+      }
+      return data;
     } catch (err) {
       console.warn('No se pudo listar archivos:', err);
+      return null;
     }
+  }
+
+  // Evento al cambiar Mes o Año en los selectores
+  async function onPeriodChanged() {
+    const mes = selectMes ? selectMes.value : 'Octubre';
+    const ano = inputAno ? (parseInt(inputAno.value) || 2026) : 2026;
+    updateMonthCard(mes, ano);
+
+    const key = `${ano}_${mes.toLowerCase()}`;
+    const base = monthlyRegistry[key];
+    if (base && base.filepath) {
+      logTerminal(`Periodo cambiado a: ${mes} ${ano}. Base: ${base.filename}`, 'info');
+      currentExcelPath = base.filepath;
+      localStorage.setItem('inoos_last_active_filename', base.filename);
+      localStorage.setItem('inoos_last_active_month_key', key);
+      try {
+        await fetch('/api/set_active_file', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filepath: base.filepath, mes: mes, ano: ano })
+        });
+      } catch (e) {}
+      await loadKPIs();
+      if (selectActiveFile) selectActiveFile.value = base.filepath;
+    } else {
+      logTerminal(`No hay base registrada para ${mes} ${ano}. Arrastra o selecciona el archivo para este mes.`, 'warning');
+      currentExcelPath = null;
+      // Limpiar tarjetas de KPI para reflejar que no hay base
+      const elTotal = document.getElementById('kpi-total');
+      const elPrio = document.getElementById('kpi-priorizados');
+      const elNoPrio = document.getElementById('kpi-no-priorizados');
+      if (elTotal) elTotal.textContent = '-';
+      if (elPrio) elPrio.textContent = '-';
+      if (elNoPrio) elNoPrio.textContent = '-';
+      const tbody = document.getElementById('table-eps-body');
+      if (tbody) tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:1rem;">Sin base cargada para este periodo</td></tr>';
+      const topList = document.getElementById('top-cancers-list');
+      if (topList) topList.innerHTML = '<div style="color:var(--text-muted);font-size:0.85rem;padding:0.5rem;">Sin neoplasias para mostrar</div>';
+    }
+  }
+
+  if (selectMes) selectMes.addEventListener('change', onPeriodChanged);
+  if (inputAno) inputAno.addEventListener('change', onPeriodChanged);
+
+  // Botón Modificar / Reemplazar base del mes
+  if (btnModifyBase) {
+    btnModifyBase.addEventListener('click', (e) => {
+      e.stopPropagation();
+      logTerminal(`Modificando base de datos para ${selectMes ? selectMes.value : ''} ${inputAno ? inputAno.value : ''}. Selecciona el archivo nuevo...`, 'info');
+      fileInput.click();
+    });
+  }
+
+  // Botón Eliminar base del mes actual
+  if (btnDeleteBase) {
+    btnDeleteBase.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const mes = selectMes ? selectMes.value : '';
+      const ano = inputAno ? inputAno.value : '';
+      if (!confirm(`¿Estás seguro de eliminar la base de datos de ${mes} ${ano}?`)) return;
+
+      logTerminal(`Eliminando base de ${mes} ${ano}...`, 'info');
+      try {
+        const res = await fetch('/api/delete_monthly_base', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mes: mes, ano: ano })
+        });
+        const data = await res.json();
+        if (data.status === 'success') {
+          logTerminal(`[OK] ${data.message}`, 'success');
+          // Eliminar también de IndexedDB
+          const key = `${ano}_${mes.toLowerCase()}`;
+          const oldBase = monthlyRegistry[key];
+          if (oldBase && typeof removeFileFromClientStorage === 'function') {
+            await removeFileFromClientStorage(oldBase.filename);
+          }
+          await loadAvailableFiles();
+          await onPeriodChanged();
+        } else {
+          logTerminal(`[ERROR] ${data.error}`, 'error');
+        }
+      } catch (err) {
+        logTerminal(`Error eliminando base: ${err.message}`, 'error');
+      }
+    });
   }
 
   // 2. Cargar y reflejar métricas en toda la pantalla principal
   async function loadKPIs() {
     try {
-      const mesVal = selectMes ? selectMes.value : 'Septiembre';
+      const mesVal = selectMes ? selectMes.value : 'Octubre';
       const anoVal = inputAno ? inputAno.value : '2026';
-      const url = `/api/kpis?excel=${encodeURIComponent(currentExcelPath)}&mes=${encodeURIComponent(mesVal)}&ano=${encodeURIComponent(anoVal)}`;
+      const excelParam = currentExcelPath ? `&excel=${encodeURIComponent(currentExcelPath)}` : '';
+      const url = `/api/kpis?mes=${encodeURIComponent(mesVal)}&ano=${encodeURIComponent(anoVal)}${excelParam}`;
       
       const res = await fetch(url);
       const data = await res.json();
       
       if (data.status === 'success') {
-        // Actualizar nombres y encabezados de corte
-        if (fileDisplayName) fileDisplayName.textContent = data.active_filename;
+        if (data.active_filename) {
+          localStorage.setItem('inoos_last_active_filename', data.active_filename);
+        }
         if (lastUpdate) lastUpdate.textContent = data.corte_display;
 
         // Actualizar tarjetas de KPI
@@ -142,19 +323,29 @@ document.addEventListener('DOMContentLoaded', () => {
             colorIdx++;
           }
         }
-      } else {
-        logTerminal(`[ERROR AL CARGAR MÉTRICAS] ${data.error}`, 'error');
       }
     } catch (err) {
       logTerminal(`Error de conexión al cargar métricas: ${err.message}`, 'error');
     }
   }
 
-  // 3. Subida de Archivo Nuevo
+  // 3. Subida de Archivo (asociado al mes correspondiente)
   async function uploadFile(file) {
     if (!file) return;
+
+    const targetMes = selectMes ? selectMes.value : 'Octubre';
+    const targetAno = inputAno ? inputAno.value : '2026';
+
+    // Guardar inmediatamente en IndexedDB del navegador con mes y año para persistencia
+    if (typeof saveFileToClientStorage === 'function') {
+      try {
+        await saveFileToClientStorage(file, targetMes, targetAno);
+      } catch (e) {
+        console.warn('Error guardando en IndexedDB:', e);
+      }
+    }
     
-    logTerminal(`Subiendo y analizando cohorte clínica: ${file.name}...`, 'info');
+    logTerminal(`Subiendo y analizando cohorte clínica para ${targetMes} ${targetAno}: ${file.name}...`, 'info');
     if (fileDisplayName) {
       fileDisplayName.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Procesando ${file.name}...`;
     }
@@ -163,6 +354,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const formData = new FormData();
     formData.append('file', file);
+    formData.append('mes', targetMes);
+    formData.append('ano', targetAno);
 
     try {
       const res = await fetch('/api/upload', {
@@ -173,18 +366,15 @@ document.addEventListener('DOMContentLoaded', () => {
       
       if (data.status === 'success') {
         currentExcelPath = data.filepath;
+        localStorage.setItem('inoos_last_active_filename', data.filename);
+        localStorage.setItem('inoos_last_active_filepath', data.filepath);
         if (fileDisplayName) fileDisplayName.textContent = data.filename;
         
-        // Auto-seleccionar mes y año detectados del archivo
-        if (data.detected_mes && selectMes) selectMes.value = data.detected_mes;
-        if (data.detected_ano && inputAno) inputAno.value = data.detected_ano;
-        
-        logTerminal(`[ÉXITO] Archivo cargado e indexado: ${data.filename}`, 'success');
+        logTerminal(`[ÉXITO] Base de ${targetMes} ${targetAno} cargada e indexada: ${data.filename}`, 'success');
         logTerminal(`Total registros auditados: ${Number(data.total_registros).toLocaleString()} | Periodo: ${data.detected_mes} ${data.detected_ano}`, 'success');
         
-        // Reflejar inmediatamente en la pantalla principal
-        await loadKPIs();
         await loadAvailableFiles();
+        await loadKPIs();
       } else {
         if (fileDisplayName) fileDisplayName.textContent = "Error al procesar archivo";
         logTerminal(`[ERROR] ${data.error}`, 'error');
@@ -244,6 +434,7 @@ document.addEventListener('DOMContentLoaded', () => {
           if (fileDisplayName) fileDisplayName.textContent = data.active.filename;
           if (selectMes && data.active.mes) selectMes.value = data.active.mes;
           if (inputAno && data.active.ano) inputAno.value = data.active.ano;
+          updateMonthCard();
           
           logTerminal(`[OK] Base activa establecida: ${data.active.filename} (${data.total_registros} registros)`, 'success');
           await loadKPIs();
@@ -253,21 +444,6 @@ document.addEventListener('DOMContentLoaded', () => {
       } catch (err) {
         logTerminal(`Error al cambiar base activa: ${err.message}`, 'error');
       }
-    });
-  }
-
-  // Eventos al cambiar Mes o Año
-  if (selectMes) {
-    selectMes.addEventListener('change', () => {
-      logTerminal(`Periodo actualizado a ${selectMes.value} ${inputAno.value}. Actualizando pantalla...`, 'info');
-      loadKPIs();
-    });
-  }
-
-  if (inputAno) {
-    inputAno.addEventListener('change', () => {
-      logTerminal(`Periodo actualizado a ${selectMes.value} ${inputAno.value}. Actualizando pantalla...`, 'info');
-      loadKPIs();
     });
   }
 
@@ -353,7 +529,10 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  // Inicialización de la pantalla al cargar
-  loadKPIs();
-  loadAvailableFiles();
+  // Inicialización secuencial y segura de la pantalla al cargar
+  async function init() {
+    await loadAvailableFiles();
+    await loadKPIs();
+  }
+  init();
 });

@@ -580,6 +580,55 @@ body {
   transition: width 0.4s ease;
 }
 
+.btn-outline {
+  background: var(--btn-action-bg);
+  border: 1px solid var(--btn-action-border);
+  color: var(--text-main);
+  padding: 6px 14px;
+  border-radius: var(--radius-md);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: var(--transition);
+}
+
+.btn-outline:hover {
+  background: var(--btn-action-hover);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.btn-outline.btn-danger {
+  color: #EF4444;
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.btn-outline.btn-danger:hover {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: #EF4444;
+  color: #DC2626;
+}
+
+.month-status-card {
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  margin-bottom: 1rem;
+  transition: var(--transition);
+}
+
+.month-status-card.loaded {
+  background: rgba(16, 185, 129, 0.08);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+}
+
+.month-status-card.empty {
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+}
+
 /* Footer */
 .footer {
   text-align: center;

@@ -72,31 +72,9 @@
           <span class="badge-eps">Versión 2.0</span>
         </div>
 
-        <!-- Excel File Upload / Selector -->
-        <div class="form-group">
-          <label class="form-label"><i class="fa-solid fa-file-excel"></i> Base de Datos Fuente</label>
-          <div class="upload-zone" id="drop-zone">
-            <i class="fa-solid fa-cloud-arrow-up upload-icon"></i>
-            <div class="upload-title" id="file-display-name">{{ default_excel }}</div>
-            <div class="upload-desc">Arrastra un nuevo archivo Excel o haz clic para examinar</div>
-            <input type="file" id="file-input" accept=".xlsx,.xlsm" style="display: none;">
-          </div>
-        </div>
-
-        <!-- Selector rápido de bases cargadas -->
-        <div class="form-group" id="available-files-container" style="margin-top: -0.4rem; margin-bottom: 1.2rem;">
-          <label class="form-label" style="font-size: 0.8rem; color: var(--text-muted); display: flex; justify-content: space-between;">
-            <span><i class="fa-solid fa-folder-open"></i> Bases disponibles en el servidor:</span>
-            <span id="files-badge" class="badge-eps" style="font-size: 0.7rem; padding: 2px 6px;">Cargando...</span>
-          </label>
-          <select class="form-control" id="select-active-file" style="font-size: 0.84rem; padding: 7px 10px; background: rgba(15, 23, 42, 0.7); border-color: rgba(255,255,255,0.15);">
-            <option value="">Cargando archivos...</option>
-          </select>
-        </div>
-
-        <!-- Mes y Año Selector -->
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
-          <div class="form-group">
+        <!-- Mes y Año Selector de Corte -->
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-bottom: 0.8rem;">
+          <div class="form-group" style="margin-bottom: 0;">
             <label class="form-label" for="select-mes"><i class="fa-solid fa-calendar"></i> Mes de Corte</label>
             <select class="form-control" id="select-mes">
               <option value="Enero">Enero</option>
@@ -107,16 +85,59 @@
               <option value="Junio">Junio</option>
               <option value="Julio">Julio</option>
               <option value="Agosto">Agosto</option>
-              <option value="Septiembre" selected>Septiembre</option>
-              <option value="Octubre">Octubre</option>
+              <option value="Septiembre">Septiembre</option>
+              <option value="Octubre" selected>Octubre</option>
               <option value="Noviembre">Noviembre</option>
               <option value="Diciembre">Diciembre</option>
             </select>
           </div>
-          <div class="form-group">
+          <div class="form-group" style="margin-bottom: 0;">
             <label class="form-label" for="input-ano"><i class="fa-solid fa-clock"></i> Año</label>
             <input type="number" class="form-control" id="input-ano" value="2026" min="2024" max="2035">
           </div>
+        </div>
+
+        <!-- Tarjeta Dinámica de Estado de la Base del Mes -->
+        <div id="month-status-card" class="month-status-card loaded">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <span id="month-card-badge-status" style="font-size: 0.82rem; font-weight: 700; color: #10B981;">
+              <i class="fa-solid fa-circle-check"></i> Base registrada para <span id="month-card-title">Octubre 2026</span>
+            </span>
+            <span id="month-records-badge" class="badge-eps">Cargando...</span>
+          </div>
+          <div id="month-filename-text" style="font-size: 0.86rem; font-weight: 600; color: var(--text-main); margin-bottom: 10px; word-break: break-all;">
+            {{ default_excel }}
+          </div>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap;" id="month-actions-bar">
+            <button type="button" id="btn-modify-base" class="btn-outline">
+              <i class="fa-solid fa-pen-to-square"></i> Modificar / Reemplazar base
+            </button>
+            <button type="button" id="btn-delete-base" class="btn-outline btn-danger">
+              <i class="fa-solid fa-trash-can"></i> Eliminar
+            </button>
+          </div>
+        </div>
+
+        <!-- Zona de Cargue / Modificación de Excel -->
+        <div class="form-group" id="upload-zone-wrapper">
+          <label class="form-label" id="upload-zone-label"><i class="fa-solid fa-file-excel"></i> Cargar / Actualizar Archivo Excel</label>
+          <div class="upload-zone" id="drop-zone">
+            <i class="fa-solid fa-cloud-arrow-up upload-icon"></i>
+            <div class="upload-title" id="file-display-name">{{ default_excel }}</div>
+            <div class="upload-desc" id="file-display-desc">Arrastra el archivo Excel (.xlsx) correspondiente a este mes o haz clic para examinar</div>
+            <input type="file" id="file-input" accept=".xlsx,.xlsm" style="display: none;">
+          </div>
+        </div>
+
+        <!-- Catálogo de Bases Registradas por Mes -->
+        <div class="form-group" id="available-files-container" style="margin-top: 0.8rem; margin-bottom: 1.2rem;">
+          <label class="form-label" style="font-size: 0.8rem; color: var(--text-muted); display: flex; justify-content: space-between;">
+            <span><i class="fa-solid fa-folder-open"></i> Catálogo de meses registrados:</span>
+            <span id="files-badge" class="badge-eps" style="font-size: 0.7rem; padding: 2px 6px;">Cargando...</span>
+          </label>
+          <select class="form-control" id="select-active-file" style="font-size: 0.84rem; padding: 7px 10px; background: var(--input-bg); border-color: var(--input-border); color: var(--input-text);">
+            <option value="">Cargando catálogo...</option>
+          </select>
         </div>
 
         <!-- Plantilla PPTX Info -->
@@ -277,6 +298,7 @@
   </footer>
 
   <!-- Scripts -->
+  <script src="{{ url_for('static', filename='js/offline-storage.js') }}"></script>
   <script src="{{ url_for('static', filename='js/main.js') }}"></script>
 </body>
 </html>

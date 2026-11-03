@@ -150,6 +150,95 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  // 0. Sincronización y Selector de Base Activa
+  const selectDashboardFile = document.getElementById('select-active-file-dashboard');
+
+  async function syncDashboardFiles() {
+    try {
+      let res = await fetch('/api/files');
+      let data = await res.json();
+
+      // Si el servidor no tiene bases (ej. contenedor reiniciado en Render), auto-restaurar desde IndexedDB
+      if ((!data.files || data.files.length === 0) && typeof getAllFilesFromClientStorage === 'function') {
+        const localFiles = await getAllFilesFromClientStorage();
+        if (localFiles && localFiles.length > 0) {
+          const lastActiveName = localStorage.getItem('inoos_last_active_filename');
+          const fileToRestore = localFiles.find(f => f.name === lastActiveName) || localFiles[localFiles.length - 1];
+          if (cohortCounter) {
+            cohortCounter.innerHTML = `<i class="fa-solid fa-spinner fa-spin" style="color:#60A5FA;"></i> Restaurando base "${fileToRestore.name}" desde almacenamiento local...`;
+          }
+          const restResult = await restoreFileToServer(fileToRestore);
+          if (restResult && restResult.status === 'success') {
+            res = await fetch('/api/files');
+            data = await res.json();
+          }
+        }
+      }
+
+      if (data && data.status === 'success') {
+        // Verificar preferencia en localStorage
+        const lastActiveName = localStorage.getItem('inoos_last_active_filename');
+        if (lastActiveName && data.files && data.files.length > 0) {
+          const matched = data.files.find(f => f.filename === lastActiveName);
+          if (matched && data.active && data.active.filename !== lastActiveName) {
+            await fetch('/api/set_active_file', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ filepath: matched.filepath })
+            });
+            data.active = matched;
+          }
+        }
+
+        if (data.active && data.active.filename && activeFileInd) {
+          activeFileInd.textContent = data.active.filename;
+          localStorage.setItem('inoos_last_active_filename', data.active.filename);
+        }
+
+        if (selectDashboardFile && data.files) {
+          selectDashboardFile.innerHTML = '';
+          data.files.forEach(f => {
+            const opt = document.createElement('option');
+            opt.value = f.filepath;
+            opt.textContent = `${f.filename} (${f.mes} ${f.ano})`;
+            if (data.active && (f.filepath === data.active.filepath || f.filename === data.active.filename)) {
+              opt.selected = true;
+            }
+            selectDashboardFile.appendChild(opt);
+          });
+        }
+      }
+      return data;
+    } catch (e) {
+      console.warn('[INOOS Dashboard] Error cargando lista de bases:', e);
+      return null;
+    }
+  }
+
+  if (selectDashboardFile) {
+    selectDashboardFile.addEventListener('change', async () => {
+      const selectedPath = selectDashboardFile.value;
+      if (!selectedPath) return;
+      try {
+        if (cohortCounter) cohortCounter.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Cambiando a ${selectDashboardFile.options[selectDashboardFile.selectedIndex].text}...`;
+        const res = await fetch('/api/set_active_file', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filepath: selectedPath })
+        });
+        const data = await res.json();
+        if (data.status === 'success') {
+          if (activeFileInd) activeFileInd.textContent = data.active.filename;
+          localStorage.setItem('inoos_last_active_filename', data.active.filename);
+          await initFilters();
+          await refreshDashboard();
+        }
+      } catch (err) {
+        console.error('Error al cambiar base:', err);
+      }
+    });
+  }
+
   // 1. Cargar Opciones Iniciales de Filtro desde la Base
   async function initFilters() {
     try {
@@ -344,6 +433,27 @@ document.addEventListener('DOMContentLoaded', () => {
       console.error('[INOOS Dashboard] Error en refreshDashboard:', err);
       if (cohortCounter) {
         if (err.message && (err.message.includes('404') || err.message.includes('No encontrado') || err.message.includes('no disponible'))) {
+          // Intentar auto-restaurar desde IndexedDB si hay archivos locales guardados en el navegador
+          if (typeof getAllFilesFromClientStorage === 'function') {
+            try {
+              const localFiles = await getAllFilesFromClientStorage();
+              if (localFiles && localFiles.length > 0) {
+                const lastActiveName = localStorage.getItem('inoos_last_active_filename');
+                const fileToRestore = localFiles.find(f => f.name === lastActiveName) || localFiles[localFiles.length - 1];
+                cohortCounter.innerHTML = `<i class="fa-solid fa-spinner fa-spin" style="color:#60A5FA;"></i> Restaurando base "${fileToRestore.name}" desde tu navegador...`;
+                const restResult = await restoreFileToServer(fileToRestore);
+                if (restResult && restResult.status === 'success') {
+                  cohortCounter.innerHTML = `<i class="fa-solid fa-check" style="color:#34D399;"></i> Base restaurada. Calculando...`;
+                  await syncDashboardFiles();
+                  await initFilters();
+                  await refreshDashboard();
+                  return;
+                }
+              }
+            } catch (e) {
+              console.warn('Error en auto-restauración:', e);
+            }
+          }
           cohortCounter.innerHTML = `<i class="fa-solid fa-cloud-arrow-up" style="color:#60A5FA;"></i> Sin base de datos activa. <a href="/" style="color:#34D399;font-weight:700;text-decoration:underline;margin-left:5px;">Cargar archivo Excel aquí</a>`;
         } else {
           cohortCounter.innerHTML = `<i class="fa-solid fa-triangle-exclamation" style="color:#EF4444;"></i> Error de conexión con el motor: ${err.message}`;
@@ -1236,8 +1346,10 @@ document.addEventListener('DOMContentLoaded', () => {
   // EJECUCIÓN INMEDIATA AL ABRIR LA PANTALLA
   // ==========================================
   initThemeToggle();
-  // 1. Cargar datos del dashboard de inmediato para poblar las tarjetas
-  refreshDashboard();
-  // 2. Cargar listas dinámicas de los selects
-  initFilters();
+  async function init() {
+    await syncDashboardFiles();
+    await initFilters();
+    await refreshDashboard();
+  }
+  init();
 });
