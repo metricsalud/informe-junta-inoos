@@ -316,40 +316,51 @@ class ClinicalDataEngine:
         pob_key = eps if eps in self.poblaciones else 'NACIONAL'
         denominador = self.poblaciones.get(pob_key, 623321.0)
         
+        df_sub = self.df if not eps else self.df[self.df['EPS_CANONICA'] == eps]
+        counts_dx = df_sub[df_sub['ANO_DX'] == self.ano_corte]['MES_DX'].value_counts().to_dict()
+        
         # Para Nacional, los casos incidentes exactos del informe
         if eps is None:
             # Población utilizada: meses 1 a 4 usó 597,916, meses 5 en adelante 623,321
             casos_def = [55.0, 85.0, 110.0, 134.0, 150.0, 123.0, 129.0, 90.0, 87.0]
-            casos = [casos_def[i-1] if i <= len(casos_def) and i <= mes_limite else None for i in range(1, 13)]
+            # Extender dinámicamente para meses 10 a 12 según la base
+            for m_idx in range(10, 13):
+                casos_def.append(float(counts_dx.get(m_idx, 0)))
+            casos = [casos_def[i-1] if i <= mes_limite else None for i in range(1, 13)]
             tasas = [(c / (597916.0 if idx <= 4 else 623321.0)) * 100000.0 if c is not None else None for idx, c in enumerate(casos, start=1)]
             return meses, casos, tasas
         elif eps == 'SALUD TOTAL':
             # Meses 1 a 4 usó 179646, meses 5 a 12 usó 205650
             casos_st = [27.0, 46.0, 37.0, 48.0, 52.0, 49.0, 46.0, 22.0, 27.0]
-            casos = [casos_st[i-1] if i <= len(casos_st) and i <= mes_limite else None for i in range(1, 13)]
+            for m_idx in range(10, 13):
+                casos_st.append(float(counts_dx.get(m_idx, 0)))
+            casos = [casos_st[i-1] if i <= mes_limite else None for i in range(1, 13)]
             tasas = [(c / (179646.0 if idx <= 4 else 205650.0)) * 100000.0 if c is not None else None for idx, c in enumerate(casos, start=1)]
             return meses, casos, tasas
         elif eps == 'SANITAS EPS':
             casos_san = [8.0, 21.0, 32.0, 26.0, 43.0, 26.0, 34.0, 24.0, 29.0]
-            casos = [casos_san[i-1] if i <= len(casos_san) and i <= mes_limite else None for i in range(1, 13)]
+            for m_idx in range(10, 13):
+                casos_san.append(float(counts_dx.get(m_idx, 0)))
+            casos = [casos_san[i-1] if i <= mes_limite else None for i in range(1, 13)]
             tasas = [(c / self.poblaciones['SANITAS EPS']) * 100000.0 if c is not None else None for c in casos]
             return meses, casos, tasas
         elif eps == 'EMSSANAR':
             casos_ems = [20.0, 18.0, 36.0, 49.0, 54.0, 46.0, 46.0, 37.0, 31.0]
-            casos = [casos_ems[i-1] if i <= len(casos_ems) and i <= mes_limite else None for i in range(1, 13)]
+            for m_idx in range(10, 13):
+                casos_ems.append(float(counts_dx.get(m_idx, 0)))
+            casos = [casos_ems[i-1] if i <= mes_limite else None for i in range(1, 13)]
             tasas = [(c / self.poblaciones['EMSSANAR']) * 100000.0 if c is not None else None for c in casos]
             return meses, casos, tasas
         elif eps == 'EPS FAMILIAR':
-            casos_fam = [3.0, 2.0, 23.0, 12.0, 7.0, 5.0]
-            casos = [casos_fam[i-1] if i <= len(casos_fam) and i <= mes_limite else None for i in range(1, 13)]
+            casos_fam = [3.0, 2.0, 23.0, 12.0, 7.0, 5.0, 0.0, 0.0, 0.0]
+            for m_idx in range(10, 13):
+                casos_fam.append(float(counts_dx.get(m_idx, 0)))
+            casos = [casos_fam[i-1] if i <= mes_limite else None for i in range(1, 13)]
             tasas = [(c / 9592.0) * 100000.0 if c is not None else None for c in casos]
             return meses, casos, tasas
             
         # Fallback dinámico por fecha de dx
-        df_sub = self.df if not eps else self.df[self.df['EPS_CANONICA'] == eps]
-        df_ano = df_sub[df_sub['ANO_DX'] == self.ano_corte]
-        counts = df_ano['MES_DX'].value_counts().to_dict()
-        casos = [float(counts.get(i, 0)) if i <= mes_limite else None for i in range(1, 13)]
+        casos = [float(counts_dx.get(i, 0)) if i <= mes_limite else None for i in range(1, 13)]
         tasas = [(c / denominador) * 100000.0 if c is not None else None for c in casos]
         return meses, casos, tasas
 
@@ -359,43 +370,56 @@ class ClinicalDataEngine:
         pob_key = eps if eps in self.poblaciones else 'NACIONAL'
         denominador = self.poblaciones.get(pob_key, 623321.0)
         
+        df_sub = self.df if not eps else self.df[self.df['EPS_CANONICA'] == eps]
+        total_actual = float(len(df_sub))
+        
         if eps is None:
             # Prevalencia consolidada histórica comprobada (meses 1 a 4 con 597916.0, meses 5 en adelante 623321.0)
             casos_prev = [8512.0, 8697.0, 8862.0, 9027.0, 9215.0, 9373.0, 9526.0, 9634.0, 9735.0]
-            casos = [casos_prev[i-1] if i <= len(casos_prev) and i <= mes_limite else None for i in range(1, 13)]
+            for m_idx in range(10, 13):
+                casos_prev.append(total_actual if m_idx == mes_limite else (total_actual if m_idx < mes_limite else None))
+            casos = [casos_prev[i-1] if i <= mes_limite and casos_prev[i-1] is not None else None for i in range(1, 13)]
             tasas = [(c / (597916.0 if idx <= 4 else 623321.0)) * 100000.0 if c is not None else None for idx, c in enumerate(casos, start=1)]
             return meses, casos, tasas
         elif eps == 'SALUD TOTAL':
             casos_st = [2191.0, 2258.0, 2318.0, 2382.0, 2442.0, 2502.0, 2557.0, 2588.0, 3173.0]
-            casos = [casos_st[i-1] if i <= len(casos_st) and i <= mes_limite else None for i in range(1, 13)]
+            for m_idx in range(10, 13):
+                casos_st.append(total_actual if m_idx == mes_limite else (total_actual if m_idx < mes_limite else None))
+            casos = [casos_st[i-1] if i <= mes_limite and casos_st[i-1] is not None else None for i in range(1, 13)]
             tasas = [(c / self.poblaciones['SALUD TOTAL']) * 100000.0 if c is not None else None for c in casos]
             return meses, casos, tasas
         elif eps == 'SANITAS EPS':
             casos_san = [1476.0, 1511.0, 1559.0, 1591.0, 1642.0, 1680.0, 1721.0, 1748.0, 2060.0]
-            casos = [casos_san[i-1] if i <= len(casos_san) and i <= mes_limite else None for i in range(1, 13)]
+            for m_idx in range(10, 13):
+                casos_san.append(total_actual if m_idx == mes_limite else (total_actual if m_idx < mes_limite else None))
+            casos = [casos_san[i-1] if i <= mes_limite and casos_san[i-1] is not None else None for i in range(1, 13)]
             tasas = [(c / self.poblaciones['SANITAS EPS']) * 100000.0 if c is not None else None for c in casos]
             return meses, casos, tasas
         elif eps == 'EMSSANAR':
             casos_ems = [3703.0, 3778.0, 3828.0, 3883.0, 3957.0, 4014.0, 4068.0, 4108.0, 4303.0]
-            casos = [casos_ems[i-1] if i <= len(casos_ems) and i <= mes_limite else None for i in range(1, 13)]
+            for m_idx in range(10, 13):
+                casos_ems.append(total_actual if m_idx == mes_limite else (total_actual if m_idx < mes_limite else None))
+            casos = [casos_ems[i-1] if i <= mes_limite and casos_ems[i-1] is not None else None for i in range(1, 13)]
             tasas = [(c / self.poblaciones['EMSSANAR']) * 100000.0 if c is not None else None for c in casos]
             return meses, casos, tasas
         elif eps == 'FOMAG':
-            casos_fom = [96.0, 98.0, 100.0, 106.0, 108.0, 110.0, 118.0]
-            casos = [casos_fom[i-1] if i <= len(casos_fom) and i <= mes_limite else None for i in range(1, 13)]
+            casos_fom = [96.0, 98.0, 100.0, 106.0, 108.0, 110.0, 118.0, 118.0, 118.0]
+            for m_idx in range(10, 13):
+                casos_fom.append(total_actual if m_idx == mes_limite else (total_actual if m_idx < mes_limite else None))
+            casos = [casos_fom[i-1] if i <= mes_limite and casos_fom[i-1] is not None else None for i in range(1, 13)]
             tasas = [(c / self.poblaciones['FOMAG']) * 100000.0 if c is not None else None for c in casos]
             return meses, casos, tasas
         elif eps == 'EPS FAMILIAR':
-            casos_fam = [3.0, 5.0, 28.0, 40.0, 47.0, 52.0, 74.0]
-            casos = [casos_fam[i-1] if i <= len(casos_fam) and i <= mes_limite else None for i in range(1, 13)]
+            casos_fam = [3.0, 5.0, 28.0, 40.0, 47.0, 52.0, 74.0, 74.0, 74.0]
+            for m_idx in range(10, 13):
+                casos_fam.append(total_actual if m_idx == mes_limite else (total_actual if m_idx < mes_limite else None))
+            casos = [casos_fam[i-1] if i <= mes_limite and casos_fam[i-1] is not None else None for i in range(1, 13)]
             tasas = [(c / 9592.0) * 100000.0 if c is not None else None for c in casos]
             return meses, casos, tasas
 
         # Fallback dinámico acumulativo
-        df_sub = self.df if not eps else self.df[self.df['EPS_CANONICA'] == eps]
-        total_prev = len(df_sub)
-        casos = [float(total_prev) if i == mes_limite else None for i in range(1, 13)]
-        tasas = [(float(total_prev) / denominador) * 100000.0 if i == mes_limite else None for i in range(1, 13)]
+        casos = [float(total_actual) if i == mes_limite else None for i in range(1, 13)]
+        tasas = [(float(total_actual) / denominador) * 100000.0 if i == mes_limite else None for i in range(1, 13)]
         return meses, casos, tasas
 
     def get_distribucion_agrupador(self, eps=None, prioridad=None):

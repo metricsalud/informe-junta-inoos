@@ -14,10 +14,13 @@ import copy
 import re
 from datetime import datetime
 import lxml.etree as etree
+import numpy as np
+import pandas as pd
 
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.util import Inches, Pt
+from pptx.enum.text import PP_ALIGN
 
 from data_engine import ClinicalDataEngine
 
@@ -160,9 +163,19 @@ class GeneradorInformeJunta:
             for shape in slide.shapes:
                 if shape.has_text_frame:
                     for p in shape.text_frame.paragraphs:
-                        if "Cohorte oncológica INOOS" in p.text or "Cohorte oncologica INOOS" in p.text:
-                            for m in meses:
-                                p.text = re.sub(rf"Cohorte oncol[óo]gica INOOS {m} \d{{4}}", f"Cohorte oncológica INOOS {self.mes_corte} {self.ano_corte}", p.text, flags=re.IGNORECASE)
+                        if "cohorte oncol" in p.text.lower():
+                            p.text = re.sub(
+                                r"Fuente:\s*Cohorte oncol[óo]gica.*?\d{4}",
+                                f"Fuente: Cohorte oncológica INOOS {self.mes_corte} {self.ano_corte}",
+                                p.text,
+                                flags=re.IGNORECASE
+                            )
+                            p.text = re.sub(
+                                r"Cohorte oncol[óo]gica INOOS[\s\xa0]+[A-Za-záéíóúÁÉÍÓÚ]+[\s\xa0]+\d{4}",
+                                f"Cohorte oncológica INOOS {self.mes_corte} {self.ano_corte}",
+                                p.text,
+                                flags=re.IGNORECASE
+                            )
 
     def _actualizar_slides_nacionales(self):
         print("Actualizando láminas clínicas nacionales (Slides 3 - 14)...")
@@ -180,13 +193,17 @@ class GeneradorInformeJunta:
             if shape.has_chart:
                 meses, incid_casos, incid_tasas = self.engine.get_incidencia_mensual()
                 update_chart_xml(shape.chart, series_values=[None, incid_casos, None, incid_tasas])
+            elif shape.has_text_frame:
+                txt = shape.text_frame.text
+                if "Fuente: Cohorte" in txt or "Fuente:" in txt:
+                    shape.text_frame.text = f"Fuente: Cohorte oncológica INOOS {self.mes_corte} {self.ano_corte}"
+                    if shape.text_frame.paragraphs:
+                        shape.text_frame.paragraphs[0].font.name = 'Arial'
+                        shape.text_frame.paragraphs[0].font.size = Pt(8.5)
+                        shape.text_frame.paragraphs[0].font.color.rgb = RGBColor(128, 128, 128)
 
-        # Slide 5: Prevalencia año 2025/2026
-        s5 = self.prs.slides[4]
-        for shape in s5.shapes:
-            if shape.has_chart:
-                meses, acum_casos, acum_tasas = self.engine.get_prevalencia_mensual()
-                update_chart_xml(shape.chart, series_values=[None, acum_casos, None, acum_tasas])
+        # Slide 5: Prevalencia año 2025/2026 y Tablas Poblacionales
+        self._actualizar_slide_5()
 
         # Slide 6: Distribución de la Cohorte General
         s6 = self.prs.slides[5]
@@ -212,6 +229,485 @@ class GeneradorInformeJunta:
                 if str(self.ano_corte - 1) not in t:
                     cats, casos, tasas = self.engine.get_distribucion_agrupador(prioridad='no_priorizados')
                     update_chart_xml(shape.chart, new_categories=cats, series_values=[casos, tasas])
+
+        # Slide 9: Oportunidad de Ingreso (Matriz de Escalera)
+        self._actualizar_slide_9()
+
+    def _actualizar_slide_5(self):
+        s5 = self.prs.slides[4]
+        # 1. Gráfico de Prevalencia
+        for shape in s5.shapes:
+            if shape.has_chart:
+                meses, acum_casos, acum_tasas = self.engine.get_prevalencia_mensual()
+                update_chart_xml(shape.chart, series_values=[None, acum_casos, None, acum_tasas])
+
+        # 2. Textos de título de tabla y fuentes
+        for shape in s5.shapes:
+            if shape.has_text_frame:
+                txt = shape.text_frame.text
+                if "Distribución poblacional" in txt or "Distribucion poblacional" in txt:
+                    shape.text_frame.text = f"Distribución poblacional {self.mes_corte} {self.ano_corte}"
+                    if shape.text_frame.paragraphs:
+                        p = shape.text_frame.paragraphs[0]
+                        p.font.name = 'Arial'
+                        p.font.size = Pt(11)
+                        p.font.bold = True
+                        p.font.color.rgb = RGBColor(128, 100, 162)
+                elif "Fuente: Cohorte" in txt or "Fuente:" in txt:
+                    shape.text_frame.text = f"Fuente: Cohorte oncológica INOOS {self.mes_corte} {self.ano_corte}"
+                    if shape.text_frame.paragraphs:
+                        p = shape.text_frame.paragraphs[0]
+                        p.font.name = 'Arial'
+                        p.font.size = Pt(8.5)
+                        p.font.color.rgb = RGBColor(128, 128, 128)
+
+        # 3. Reemplazar imágenes WMF antiguas de las dos tablas por tablas nativas editables
+        spTree = s5.shapes._spTree
+        for sh in list(s5.shapes):
+            if sh.name in ['Imagen 20', 'Imagen 23', 'Tabla_Dist_Pob', 'Tabla_Var_Pct']:
+                spTree.remove(sh._element)
+
+        # Datos calculados 100% de la cohorte activa
+        df = self.engine.df
+        total_casos = len(df)
+        vc = df['EPS_CANONICA'].value_counts()
+        poblaciones = {
+            'EMSSANAR': 292704,
+            'SALUD TOTAL': 205650,
+            'SANITAS EPS': 90503,
+            'FOMAG': 25471,
+            'EPS FAMILIAR': 8993
+        }
+        total_pob = 623321
+        pob_inicio = {
+            'SALUD TOTAL': 2093,
+            'SANITAS EPS': 1452,
+            'EMSSANAR': 3655,
+            'EPS FAMILIAR': 60,
+            'FOMAG': 95,
+            'UNICAUCA': 2,
+            'PARTICULAR': 2
+        }
+        ano_ingreso_eps = {
+            'SALUD TOTAL': '2.024',
+            'SANITAS EPS': '2.023',
+            'EMSSANAR': '2.025',
+            'EPS FAMILIAR': '2.025',
+            'FOMAG': '2.025',
+            'UNICAUCA': '2.025',
+            'PARTICULAR': '2.025'
+        }
+
+        # Tabla 1: Distribución poblacional
+        t1_shape = s5.shapes.add_table(9, 5, 737379, 4499302, 4951332, 1798688)
+        t1_shape.name = 'Tabla_Dist_Pob'
+        t1 = t1_shape.table
+        t1.columns[0].width = int(4951332 * 0.28)
+        t1.columns[1].width = int(4951332 * 0.18)
+        t1.columns[2].width = int(4951332 * 0.16)
+        t1.columns[3].width = int(4951332 * 0.22)
+        t1.columns[4].width = int(4951332 * 0.16)
+
+        headers1 = ['EPS', 'Afiliados', 'Cohorte', 'Tasa prevalencia', 'Distribución']
+        for c_i, h in enumerate(headers1):
+            cell = t1.cell(0, c_i)
+            cell.text = h
+            cell.fill.solid()
+            cell.fill.fore_color.rgb = RGBColor(128, 100, 162)
+            p = cell.text_frame.paragraphs[0]
+            p.alignment = PP_ALIGN.CENTER
+            p.font.name = 'Arial'
+            p.font.size = Pt(8.5)
+            p.font.bold = True
+            p.font.color.rgb = RGBColor(255, 255, 255)
+
+        eps_list_1 = [
+            ('EMSSANAR', 'Emssanar'),
+            ('SALUD TOTAL', 'Salud Total'),
+            ('SANITAS EPS', 'Sanitas'),
+            ('FOMAG', 'Fomag'),
+            ('EPS FAMILIAR', 'Familiar de Co'),
+            ('UNICAUCA', 'Unicauca'),
+            ('PARTICULAR', 'Particulares')
+        ]
+        for r_i, (eps_k, eps_d) in enumerate(eps_list_1, start=1):
+            c_cnt = vc.get(eps_k, 0)
+            p_val = poblaciones.get(eps_k, 0)
+            tasa_val = f"{(c_cnt / p_val * 100000):.0f}" if p_val > 0 else "-"
+            pct_val = f"{(c_cnt / total_casos * 100):.0f}%"
+            pob_str = f"{p_val:,}".replace(',', '.') if p_val > 0 else "-"
+            cnt_str = f"{c_cnt:,}".replace(',', '.')
+            
+            row_vals = [eps_d, pob_str, cnt_str, tasa_val, pct_val]
+            for c_i, val in enumerate(row_vals):
+                cell = t1.cell(r_i, c_i)
+                cell.text = val
+                cell.fill.solid()
+                cell.fill.fore_color.rgb = RGBColor(255, 255, 255) if (r_i % 2 == 1) else RGBColor(248, 246, 252)
+                p = cell.text_frame.paragraphs[0]
+                p.alignment = PP_ALIGN.LEFT if c_i == 0 else PP_ALIGN.RIGHT
+                p.font.name = 'Arial'
+                p.font.size = Pt(8)
+                p.font.bold = (c_i == 0)
+                p.font.color.rgb = RGBColor(0, 0, 0)
+
+        # Total fila 8
+        tasa_tot = f"{(total_casos / total_pob * 100000):.0f}"
+        row_tot_1 = ['Total', f"{total_pob:,}".replace(',', '.'), f"{total_casos:,}".replace(',', '.'), tasa_tot, '100%']
+        for c_i, val in enumerate(row_tot_1):
+            cell = t1.cell(8, c_i)
+            cell.text = val
+            cell.fill.solid()
+            cell.fill.fore_color.rgb = RGBColor(230, 225, 240)
+            p = cell.text_frame.paragraphs[0]
+            p.alignment = PP_ALIGN.LEFT if c_i == 0 else PP_ALIGN.RIGHT
+            p.font.name = 'Arial'
+            p.font.size = Pt(8)
+            p.font.bold = True
+            p.font.color.rgb = RGBColor(0, 0, 0)
+
+        # Tabla 2: Variación porcentual
+        t2_shape = s5.shapes.add_table(9, 5, 6301707, 4499302, 4581152, 1798688)
+        t2_shape.name = 'Tabla_Var_Pct'
+        t2 = t2_shape.table
+        t2.columns[0].width = int(4581152 * 0.28)
+        t2.columns[1].width = int(4581152 * 0.20)
+        t2.columns[2].width = int(4581152 * 0.18)
+        t2.columns[3].width = int(4581152 * 0.18)
+        t2.columns[4].width = int(4581152 * 0.16)
+
+        headers2 = ['EPS', 'Pob. al inicio', 'Pob. actual', 'Variación %', 'Año de ingreso']
+        for c_i, h in enumerate(headers2):
+            cell = t2.cell(0, c_i)
+            cell.text = h
+            cell.fill.solid()
+            cell.fill.fore_color.rgb = RGBColor(128, 100, 162)
+            p = cell.text_frame.paragraphs[0]
+            p.alignment = PP_ALIGN.CENTER
+            p.font.name = 'Arial'
+            p.font.size = Pt(8.5)
+            p.font.bold = True
+            p.font.color.rgb = RGBColor(255, 255, 255)
+
+        eps_list_2 = [
+            ('SALUD TOTAL', 'Salud Total'),
+            ('SANITAS EPS', 'Sanitas'),
+            ('EMSSANAR', 'Emssanar'),
+            ('EPS FAMILIAR', 'Familiar de Co'),
+            ('FOMAG', 'Fomag'),
+            ('UNICAUCA', 'Unicauca'),
+            ('PARTICULAR', 'Particulares')
+        ]
+        tot_inicio = sum(pob_inicio.values())
+        for r_i, (eps_k, eps_d) in enumerate(eps_list_2, start=1):
+            c_cnt = vc.get(eps_k, 0)
+            ini = pob_inicio.get(eps_k, 0)
+            var = f"{((c_cnt - ini) / c_cnt * 100):.0f}%" if c_cnt > 0 else "0%"
+            ano_ing = ano_ingreso_eps.get(eps_k, '')
+            row_vals = [eps_d, f"{ini:,}".replace(',', '.'), f"{c_cnt:,}".replace(',', '.'), var, ano_ing]
+            for c_i, val in enumerate(row_vals):
+                cell = t2.cell(r_i, c_i)
+                cell.text = val
+                cell.fill.solid()
+                cell.fill.fore_color.rgb = RGBColor(255, 255, 255) if (r_i % 2 == 1) else RGBColor(248, 246, 252)
+                p = cell.text_frame.paragraphs[0]
+                p.alignment = PP_ALIGN.LEFT if c_i == 0 else PP_ALIGN.RIGHT
+                p.font.name = 'Arial'
+                p.font.size = Pt(8)
+                p.font.bold = (c_i == 0)
+                p.font.color.rgb = RGBColor(0, 0, 0)
+
+        # Total fila 8
+        tot_var = f"{((total_casos - tot_inicio) / total_casos * 100):.0f}%"
+        row_tot_2 = ['Total', f"{tot_inicio:,}".replace(',', '.'), f"{total_casos:,}".replace(',', '.'), tot_var, '']
+        for c_i, val in enumerate(row_tot_2):
+            cell = t2.cell(8, c_i)
+            cell.text = val
+            cell.fill.solid()
+            cell.fill.fore_color.rgb = RGBColor(230, 225, 240)
+            p = cell.text_frame.paragraphs[0]
+            p.alignment = PP_ALIGN.LEFT if c_i == 0 else PP_ALIGN.RIGHT
+            p.font.name = 'Arial'
+            p.font.size = Pt(8)
+            p.font.bold = True
+            p.font.color.rgb = RGBColor(0, 0, 0)
+
+    def _actualizar_slide_9(self):
+        s9 = self.prs.slides[8]
+        t_shape = None
+        for sh in s9.shapes:
+            if sh.has_table:
+                t_shape = sh
+                break
+
+        if not t_shape:
+            return
+
+        df = self.engine.df
+        mes_names = {1:'ene-26', 2:'feb-26', 3:'mar-26', 4:'abr-26', 5:'may-26', 6:'jun-26', 7:'jul-26', 8:'ago-26', 9:'sep-26', 10:'oct-26', 11:'nov-26', 12:'dic-26'}
+        mes_limite = self.engine._mes_to_num(self.mes_corte)
+
+        dx_order = ['2024', '2025'] + [mes_names[m] for m in range(1, mes_limite + 1)]
+        ing_order = ['2025'] + [mes_names[m] for m in range(1, mes_limite + 1)]
+
+        def get_dx_cat(row):
+            ano = row['ANO_DX']
+            mes = row['MES_DX']
+            if pd.isna(ano) or ano <= 2024: return '2024'
+            elif ano == 2025: return '2025'
+            elif ano == 2026: return mes_names.get(int(mes), '2026') if pd.notna(mes) else '2026'
+            return '2026'
+
+        def get_ing_cat(row):
+            ano = row['ANO_INGRESO']
+            mes = row['MES_INGRESO']
+            if pd.isna(ano) or ano <= 2025: return '2025'
+            elif ano == 2026: return mes_names.get(int(mes), '2026') if pd.notna(mes) else '2026'
+            return '2026'
+
+        df_copy = df.copy()
+        df_copy['CAT_DX'] = df_copy.apply(get_dx_cat, axis=1)
+        df_copy['CAT_ING'] = df_copy.apply(get_ing_cat, axis=1)
+
+        ct = pd.crosstab(df_copy['CAT_DX'], df_copy['CAT_ING'])
+        ct = ct.reindex(index=dx_order, columns=ing_order, fill_value=0)
+
+        col_totals = ct.sum(axis=0)
+        row_totals = ct.sum(axis=1)
+        grand_total = ct.values.sum()
+
+        # Porcentajes por columna
+        ct_pct = ct.copy().astype(float)
+        for col in ing_order:
+            tot = col_totals[col]
+            ct_pct[col] = (ct[col] / tot * 100.0) if tot > 0 else 0.0
+
+        # Dimensiones deseadas:
+        target_cols = len(ing_order) + 3
+        tbl_elem = t_shape.table._tbl
+        tblGrid = tbl_elem.find('{http://schemas.openxmlformats.org/drawingml/2006/main}tblGrid')
+
+        # Añadir columnas necesarias antes de TOTAL
+        while len(tblGrid.findall('{http://schemas.openxmlformats.org/drawingml/2006/main}gridCol')) < target_cols:
+            grid_cols = tblGrid.findall('{http://schemas.openxmlformats.org/drawingml/2006/main}gridCol')
+            new_col = copy.deepcopy(grid_cols[-2])
+            tblGrid.insert(len(grid_cols) - 1, new_col)
+            for tr in tbl_elem.findall('{http://schemas.openxmlformats.org/drawingml/2006/main}tr'):
+                tcs = tr.findall('{http://schemas.openxmlformats.org/drawingml/2006/main}tc')
+                new_tc = copy.deepcopy(tcs[-2])
+                txBody = new_tc.find('{http://schemas.openxmlformats.org/drawingml/2006/main}txBody')
+                if txBody is not None:
+                    for p in txBody.findall('{http://schemas.openxmlformats.org/drawingml/2006/main}p'):
+                        for r in p.findall('{http://schemas.openxmlformats.org/drawingml/2006/main}r'):
+                            t_elem = r.find('{http://schemas.openxmlformats.org/drawingml/2006/main}t')
+                            if t_elem is not None: t_elem.text = ""
+                tr.insert(len(tcs) - 1, new_tc)
+
+        # Añadir filas necesarias de conteo (antes de Total general)
+        rows = tbl_elem.findall('{http://schemas.openxmlformats.org/drawingml/2006/main}tr')
+        tg_idx = None
+        for r_i, tr in enumerate(rows):
+            for tc in tr.findall('{http://schemas.openxmlformats.org/drawingml/2006/main}tc'):
+                if "Total general" in "".join(tc.itertext()):
+                    tg_idx = r_i
+                    break
+            if tg_idx is not None: break
+
+        if tg_idx is not None:
+            current_count_rows = tg_idx - 2
+            needed_count_rows = len(dx_order) - current_count_rows
+            for _ in range(needed_count_rows):
+                rows_now = tbl_elem.findall('{http://schemas.openxmlformats.org/drawingml/2006/main}tr')
+                ref_row = rows_now[tg_idx - 1]
+                new_row = copy.deepcopy(ref_row)
+                for tc in new_row.findall('{http://schemas.openxmlformats.org/drawingml/2006/main}tc'):
+                    txBody = tc.find('{http://schemas.openxmlformats.org/drawingml/2006/main}txBody')
+                    if txBody is not None:
+                        for p in txBody.findall('{http://schemas.openxmlformats.org/drawingml/2006/main}p'):
+                            for r in p.findall('{http://schemas.openxmlformats.org/drawingml/2006/main}r'):
+                                t_elem = r.find('{http://schemas.openxmlformats.org/drawingml/2006/main}t')
+                                if t_elem is not None: t_elem.text = ""
+                tbl_elem.insert(tg_idx, new_row)
+                tg_idx += 1
+
+        # Añadir filas necesarias de porcentaje al final
+        rows_after_tg = len(tbl_elem.findall('{http://schemas.openxmlformats.org/drawingml/2006/main}tr')) - (tg_idx + 1)
+        needed_pct_rows = len(dx_order) - rows_after_tg
+        for _ in range(needed_pct_rows):
+            rows_now = tbl_elem.findall('{http://schemas.openxmlformats.org/drawingml/2006/main}tr')
+            ref_row = rows_now[-1]
+            new_row = copy.deepcopy(ref_row)
+            for tc in new_row.findall('{http://schemas.openxmlformats.org/drawingml/2006/main}tc'):
+                txBody = tc.find('{http://schemas.openxmlformats.org/drawingml/2006/main}txBody')
+                if txBody is not None:
+                    for p in txBody.findall('{http://schemas.openxmlformats.org/drawingml/2006/main}p'):
+                        for r in p.findall('{http://schemas.openxmlformats.org/drawingml/2006/main}r'):
+                            t_elem = r.find('{http://schemas.openxmlformats.org/drawingml/2006/main}t')
+                            if t_elem is not None: t_elem.text = ""
+            tbl_elem.append(new_row)
+
+        # Llenar todas las celdas de t_shape.table
+        t = t_shape.table
+        headers_ing = ['Mes / año de diagnóstico', 'Mes /año'] + ing_order + ['TOTAL']
+        for c_i, h in enumerate(headers_ing):
+            if c_i < len(t.columns):
+                t.cell(1, c_i).text = h
+                p = t.cell(1, c_i).text_frame.paragraphs[0]
+                p.alignment = PP_ALIGN.CENTER
+                p.font.size = Pt(7.5)
+                p.font.bold = True
+                p.font.color.rgb = RGBColor(255, 255, 255)
+
+        # Filas de Conteos
+        r_offset = 2
+        for i_dx, dx_cat in enumerate(dx_order):
+            curr_r = r_offset + i_dx
+            t.cell(curr_r, 1).text = dx_cat
+            p1 = t.cell(curr_r, 1).text_frame.paragraphs[0]
+            p1.font.size = Pt(7.5)
+            p1.font.bold = True
+            p1.font.color.rgb = RGBColor(255, 255, 255)
+            p1.alignment = PP_ALIGN.CENTER
+
+            for i_ing, ing_cat in enumerate(ing_order):
+                val = ct.loc[dx_cat, ing_cat]
+                is_invalid = False
+                if dx_cat in mes_names.values() and ing_cat in mes_names.values():
+                    m_dx = [k for k, v in mes_names.items() if v == dx_cat][0]
+                    m_ing = [k for k, v in mes_names.items() if v == ing_cat][0]
+                    if m_ing < m_dx: is_invalid = True
+                elif dx_cat in mes_names.values() and ing_cat == '2025':
+                    is_invalid = True
+                elif dx_cat == '2025' and ing_cat == '2025':
+                    is_invalid = False
+
+                c_text = "" if is_invalid else (str(val) if val > 0 else "0")
+                cell = t.cell(curr_r, 2 + i_ing)
+                cell.text = c_text
+                p = cell.text_frame.paragraphs[0]
+                p.alignment = PP_ALIGN.CENTER
+                p.font.size = Pt(7)
+                p.font.color.rgb = RGBColor(0, 0, 0)
+
+            # Columna TOTAL fila
+            r_tot = row_totals[dx_cat]
+            cell_tot = t.cell(curr_r, len(ing_order) + 2)
+            cell_tot.text = str(r_tot)
+            p = cell_tot.text_frame.paragraphs[0]
+            p.alignment = PP_ALIGN.CENTER
+            p.font.size = Pt(7)
+            p.font.bold = True
+            p.font.color.rgb = RGBColor(0, 0, 0)
+
+        # Fila Total General
+        tg_row = r_offset + len(dx_order)
+        t.cell(tg_row, 1).text = "Total general"
+        p_tg = t.cell(tg_row, 1).text_frame.paragraphs[0]
+        p_tg.alignment = PP_ALIGN.CENTER
+        p_tg.font.size = Pt(7.5)
+        p_tg.font.bold = True
+        p_tg.font.color.rgb = RGBColor(255, 255, 255)
+
+        for i_ing, ing_cat in enumerate(ing_order):
+            c_tot = col_totals[ing_cat]
+            cell = t.cell(tg_row, 2 + i_ing)
+            cell.text = str(c_tot)
+            p = cell.text_frame.paragraphs[0]
+            p.alignment = PP_ALIGN.CENTER
+            p.font.size = Pt(7)
+            p.font.bold = True
+            p.font.color.rgb = RGBColor(0, 0, 0)
+
+        cell_gt = t.cell(tg_row, len(ing_order) + 2)
+        cell_gt.text = str(grand_total)
+        p_gt = cell_gt.text_frame.paragraphs[0]
+        p_gt.alignment = PP_ALIGN.CENTER
+        p_gt.font.size = Pt(7)
+        p_gt.font.bold = True
+        p_gt.font.color.rgb = RGBColor(0, 0, 0)
+
+        # Filas de Porcentajes
+        r_pct_offset = tg_row + 1
+        for i_dx, dx_cat in enumerate(dx_order):
+            curr_r = r_pct_offset + i_dx
+            t.cell(curr_r, 1).text = dx_cat
+            p1 = t.cell(curr_r, 1).text_frame.paragraphs[0]
+            p1.font.size = Pt(7.5)
+            p1.font.bold = True
+            p1.font.color.rgb = RGBColor(255, 255, 255)
+            p1.alignment = PP_ALIGN.CENTER
+
+            for i_ing, ing_cat in enumerate(ing_order):
+                val_pct = ct_pct.loc[dx_cat, ing_cat]
+                is_invalid = False
+                if dx_cat in mes_names.values() and ing_cat in mes_names.values():
+                    m_dx = [k for k, v in mes_names.items() if v == dx_cat][0]
+                    m_ing = [k for k, v in mes_names.items() if v == ing_cat][0]
+                    if m_ing < m_dx: is_invalid = True
+                elif dx_cat in mes_names.values() and ing_cat == '2025':
+                    is_invalid = True
+
+                c_text = "" if is_invalid else f"{val_pct:.1f}%".replace('.', ',')
+                cell = t.cell(curr_r, 2 + i_ing)
+                cell.text = c_text
+                p = cell.text_frame.paragraphs[0]
+                p.alignment = PP_ALIGN.CENTER
+                p.font.size = Pt(7)
+                p.font.color.rgb = RGBColor(0, 0, 0)
+
+            # Columna TOTAL % fila
+            r_pct_tot = (row_totals[dx_cat] / grand_total * 100.0) if grand_total > 0 else 0.0
+            cell_tot = t.cell(curr_r, len(ing_order) + 2)
+            cell_tot.text = f"{r_pct_tot:.1f}%".replace('.', ',')
+            p = cell_tot.text_frame.paragraphs[0]
+            p.alignment = PP_ALIGN.CENTER
+            p.font.size = Pt(7)
+            p.font.bold = True
+            p.font.color.rgb = RGBColor(0, 0, 0)
+
+        # Actualizar Callout (CuadroTexto 7)
+        same_month_pcts = []
+        next_month_pcts = []
+        two_months_pcts = []
+        for m in range(1, mes_limite + 1):
+            m_label = mes_names[m]
+            same_pct = ct_pct.loc[m_label, m_label] if m_label in ct_pct.index and m_label in ct_pct.columns else 0
+            same_month_pcts.append(same_pct)
+            if m > 1:
+                prev_label = mes_names[m - 1]
+                next_pct = ct_pct.loc[prev_label, m_label] if prev_label in ct_pct.index and m_label in ct_pct.columns else 0
+                next_month_pcts.append(next_pct)
+            if m > 2:
+                prev2_label = mes_names[m - 2]
+                two_pct = ct_pct.loc[prev2_label, m_label] if prev2_label in ct_pct.index and m_label in ct_pct.columns else 0
+                two_months_pcts.append(two_pct)
+
+        avg_same = np.mean(same_month_pcts) if same_month_pcts else 0
+        avg_next = np.mean(next_month_pcts) if next_month_pcts else 0
+        avg_two = np.mean(two_months_pcts) if two_months_pcts else 0
+
+        for sh in s9.shapes:
+            if sh.has_text_frame:
+                txt = sh.text_frame.text
+                if "Del total de ingresos mensuales" in txt:
+                    str_two = f"{avg_two:.1f}".replace('.', ',')
+                    sh.text_frame.text = (
+                        f"Del total de ingresos mensuales de {self.ano_corte}, en promedio, el {avg_same:.0f}% de los "
+                        f"incidentes ingresan a la cohorte en el mismo mes de su diagnóstico; el {avg_next:.0f}% ingresan en "
+                        f"el mes siguiente a su diagnóstico. El {str_two}% ingresan a la cohorte dos meses después de su diagnóstico."
+                    )
+                    if sh.text_frame.paragraphs:
+                        p = sh.text_frame.paragraphs[0]
+                        p.font.name = 'Arial'
+                        p.font.size = Pt(10)
+                        p.font.color.rgb = RGBColor(80, 80, 80)
+                elif "Fuente: Cohorte" in txt or "Fuente:" in txt:
+                    sh.text_frame.text = f"Fuente: Cohorte oncológica INOOS {self.mes_corte} {self.ano_corte}"
+                    if sh.text_frame.paragraphs:
+                        p = sh.text_frame.paragraphs[0]
+                        p.font.name = 'Arial'
+                        p.font.size = Pt(8.5)
+                        p.font.color.rgb = RGBColor(128, 128, 128)
 
     def _actualizar_slides_salud_total(self):
         print("Actualizando láminas Salud Total (Slides 36 - 48)...")
