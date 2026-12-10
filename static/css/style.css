@@ -829,3 +829,20 @@ body {
   background: rgba(239, 68, 68, 0.12);
 }
 
+.upload-zone.upload-error {
+  border-color: var(--danger);
+  background: rgba(239, 68, 68, 0.06);
+}
+
+.upload-zone.upload-error .upload-icon,
+.upload-zone.upload-error .upload-title {
+  color: var(--danger);
+}
+
+.upload-zone.upload-error .upload-desc {
+  color: var(--text-main);
+  font-weight: 500;
+  word-break: break-word;
+}
+
+

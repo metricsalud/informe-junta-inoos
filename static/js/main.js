@@ -197,6 +197,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Función para actualizar la tarjeta de estado del mes seleccionado
   function updateMonthCard(mes, ano) {
     if (!monthStatusCard) return;
+    if (dropZone) dropZone.classList.remove('upload-error');
     const safeMes = mes || (selectMes ? selectMes.value : 'Octubre');
     const safeAno = ano || (inputAno ? parseInt(inputAno.value, 10) || 2026 : 2026);
     const key = `${safeAno}_${safeMes.toLowerCase()}`;
@@ -525,18 +526,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const targetMes = selectMes ? selectMes.value : 'Octubre';
     const targetAno = inputAno ? inputAno.value : '2026';
 
-    // Guardar inmediatamente en IndexedDB del navegador con mes y año para persistencia
-    if (typeof saveFileToClientStorage === 'function') {
-      try {
-        await saveFileToClientStorage(file, targetMes, targetAno);
-      } catch (e) {
-        console.warn('Error guardando en IndexedDB:', e);
-      }
-    }
-    
+    dropZone.classList.remove('upload-error');
     logTerminal(`Subiendo y analizando cohorte clínica para ${targetMes} ${targetAno}: ${file.name}...`, 'info');
     if (fileDisplayName) {
       fileDisplayName.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Procesando ${file.name}...`;
+    }
+    if (fileDisplayDesc) {
+      fileDisplayDesc.textContent = `Validando hojas y columnas clínicas de ${file.name}...`;
     }
     dropZone.style.opacity = '0.7';
     dropZone.style.pointerEvents = 'none';
@@ -551,16 +547,32 @@ document.addEventListener('DOMContentLoaded', () => {
         method: 'POST',
         body: formData
       });
-      const data = await res.json();
-      
-      if (data.status === 'success') {
+      const rawText = await res.text();
+      let data = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
+
+      if (res.ok && data && data.status === 'success') {
+        // Respaldar en IndexedDB local únicamente después de validar exitosamente en servidor
+        if (typeof saveFileToClientStorage === 'function') {
+          try {
+            await saveFileToClientStorage(file, data.detected_mes || targetMes, data.detected_ano || targetAno);
+          } catch (e) {
+            console.warn('Error guardando en IndexedDB:', e);
+          }
+        }
+
         currentExcelPath = data.filepath;
         localStorage.setItem('inoos_last_active_filename', data.filename);
         localStorage.setItem('inoos_last_active_filepath', data.filepath);
         if (fileDisplayName) fileDisplayName.textContent = data.filename;
-        
+
+        const sheetInfo = data.sheet_name ? ` | Hoja: "${data.sheet_name}" (fila ${data.header_row || 1})` : '';
         logTerminal(`[ÉXITO] Base de ${targetMes} ${targetAno} cargada e indexada: ${data.filename}`, 'success');
-        logTerminal(`Total registros auditados: ${Number(data.total_registros).toLocaleString()} | Periodo: ${data.detected_mes} ${data.detected_ano}`, 'success');
+        logTerminal(`Total registros auditados: ${Number(data.total_registros).toLocaleString()} | Periodo: ${data.detected_mes} ${data.detected_ano}${sheetInfo}`, 'success');
 
         const kpisData = await loadKPIs();
 
@@ -596,11 +608,22 @@ document.addEventListener('DOMContentLoaded', () => {
 
         await loadAvailableFiles();
       } else {
-        if (fileDisplayName) fileDisplayName.textContent = "Error al procesar archivo";
-        logTerminal(`[ERROR] ${data.error}`, 'error');
+        const fallbackHttpError =
+          res.status === 413
+            ? 'El archivo es demasiado grande para el límite del servidor.'
+            : `El servidor respondió con código HTTP ${res.status} al procesar el archivo.`;
+        const errorMsg = (data && data.error) ? data.error : fallbackHttpError;
+        dropZone.classList.add('upload-error');
+        if (fileDisplayName) fileDisplayName.textContent = 'Error al procesar archivo';
+        if (fileDisplayDesc) fileDisplayDesc.textContent = errorMsg;
+        logTerminal(`[ERROR] ${errorMsg}`, 'error');
       }
     } catch (err) {
-      if (fileDisplayName) fileDisplayName.textContent = "Error de conexión";
+      dropZone.classList.add('upload-error');
+      if (fileDisplayName) fileDisplayName.textContent = 'Error de conexión';
+      if (fileDisplayDesc) {
+        fileDisplayDesc.textContent = `No se pudo comunicar con el servidor (${err.message}). Verifica tu conexión e intenta nuevamente.`;
+      }
       logTerminal(`Error de red al subir archivo: ${err.message}`, 'error');
     } finally {
       dropZone.style.opacity = '1';

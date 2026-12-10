@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import * as XLSX from 'xlsx';
+import * as XLSXModule from 'xlsx';
+
+const XLSX = (
+  (XLSXModule as unknown as { default?: typeof XLSXModule }).default ?? XLSXModule
+) as typeof XLSXModule;
 
 export const MESES_NOMBRES = [
   'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
@@ -135,8 +139,25 @@ function toNumber(val: unknown): number | null {
 }
 
 function toIsoDate(d: Date | null): string | null {
-  if (!d) return null;
-  return d.toISOString().slice(0, 10);
+  if (!d || Number.isNaN(d.getTime())) return null;
+  try {
+    return d.toISOString().slice(0, 10);
+  } catch {
+    return null;
+  }
+}
+
+function parseMesNumber(val: unknown): number | null {
+  const num = toNumber(val);
+  if (num !== null && num >= 1 && num <= 12) return Math.trunc(num);
+  if (val === null || val === undefined) return null;
+  const s = stripAccents(String(val)).trim().toUpperCase();
+  if (!s) return null;
+  const idx = MESES_NOMBRES.findIndex((m) => {
+    const clean = stripAccents(m).toUpperCase();
+    return clean === s || clean.startsWith(s.slice(0, 3));
+  });
+  return idx >= 0 ? idx + 1 : null;
 }
 
 function diffDays(later: Date | null, earlier: Date | null): number | null {
@@ -223,6 +244,8 @@ export class ClinicalDataEngine {
   };
   public records: ClinicalRecord[] = [];
   public columns: string[] = [];
+  public targetSheetName = '';
+  public headerRowNumber = 1;
 
   constructor(excelPath: string, mesCorte = 'Septiembre', anoCorte = 2026) {
     this.excelPath = excelPath;
@@ -231,19 +254,56 @@ export class ClinicalDataEngine {
     this.loadData();
   }
 
+  private scoreHeaderColumns(cols: string[]): number {
+    const groups = this.getCriticalColumnGroups();
+    let score = 0;
+    for (const [kwList] of groups) {
+      if (kwList.some((kw) => cols.some((c) => c.includes(kw)))) {
+        score++;
+      }
+    }
+    return score;
+  }
+
+  private getCriticalColumnGroups(): Array<[string[], string]> {
+    return [
+      [['IDENTIFICACION', 'DOCUMENTO', 'PACIENTE', 'CEDULA', 'NUMERO_ID', 'ID'], 'IDENTIFICACION'],
+      [['FECHADEINGRESO', 'FECHA_INGRESO', 'INGRESO', 'FECHA'], 'FECHA_INGRESO'],
+      [['ANO', 'ANIO', 'YEAR'], 'ANO'],
+      [['MES', 'MONTH'], 'MES'],
+      [['NOMBREEPS', 'NOMBRE_EPS', 'EPS', 'ASEGURADOR', 'ENTIDAD'], 'NOMBREEPS'],
+      [['AGRUPADOR', 'DIAGNOSTICO', 'TUMOR', 'CIE10', 'NEOPLASIA', 'CANCER'], 'AGRUPADOR'],
+    ];
+  }
+
   private loadData(): void {
     if (!fs.existsSync(this.excelPath)) {
       throw new Error(`Archivo Excel no encontrado: ${this.excelPath}`);
     }
 
     const t0 = Date.now();
-    const workbook = XLSX.readFile(this.excelPath, { cellDates: true });
-    this.sheetNames = workbook.SheetNames;
+    let workbook: XLSXModule.WorkBook;
+    try {
+      const fileBuffer = fs.readFileSync(this.excelPath);
+      workbook = XLSX.read(fileBuffer, { type: 'buffer', cellDates: true });
+    } catch (err) {
+      throw new Error(
+        `No se pudo abrir el libro Excel (verifique que el archivo .xlsx no esté dañado ni protegido con contraseña): ${(err as Error).message}`
+      );
+    }
 
-    // 1. Cargar hoja Poblacion si existe
-    if (this.sheetNames.includes('Poblacion')) {
+    this.sheetNames = workbook.SheetNames || [];
+    if (this.sheetNames.length === 0) {
+      throw new Error('El libro Excel no contiene hojas válidas.');
+    }
+
+    // 1. Cargar hoja Poblacion si existe (insensible a mayúsculas y tildes)
+    const pobSheetName = this.sheetNames.find(
+      (s) => stripAccents(s).toLowerCase().trim() === 'poblacion'
+    );
+    if (pobSheetName) {
       try {
-        const pobSheet = workbook.Sheets['Poblacion'];
+        const pobSheet = workbook.Sheets[pobSheetName];
         const pobRows = XLSX.utils.sheet_to_json<unknown[]>(pobSheet, { header: 1, defval: null });
         for (let r = 1; r < pobRows.length; r++) {
           const row = pobRows[r] || [];
@@ -273,46 +333,85 @@ export class ClinicalDataEngine {
       }
     }
 
-    // 2. Seleccionar hoja clínica principal
-    let targetSheet: string | null = null;
-    const candidates = [
+    // 2. Selección flexible de hoja clínica principal y fila real de encabezados
+    const preferredNames = [
       'base completa (modificada)',
       'base completa',
       'base_completa',
       'pacientes',
       'base completa sin duplicados',
+      'cohorte',
+      'oncologia',
       'data',
       'datos',
     ];
-    for (const cand of candidates) {
-      const found = this.sheetNames.find((s) => s.toLowerCase().trim() === cand);
-      if (found) {
-        targetSheet = found;
-        break;
+
+    const sheetCandidates = this.sheetNames.filter(
+      (s) => stripAccents(s).toLowerCase().trim() !== 'poblacion'
+    );
+    const sheetsToScan = sheetCandidates.length > 0 ? sheetCandidates : this.sheetNames;
+
+    let bestChoice: {
+      sheetName: string;
+      rows: unknown[][];
+      headerRowIdx: number;
+      columns: string[];
+      colScore: number;
+      totalScore: number;
+    } | null = null;
+
+    for (const sName of sheetsToScan) {
+      const sheet = workbook.Sheets[sName];
+      if (!sheet) continue;
+      const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: null });
+      if (rows.length < 2) continue;
+
+      const sNorm = stripAccents(sName).toLowerCase().trim();
+      const nameBonus =
+        preferredNames.includes(sNorm)
+          ? 2.5
+          : sNorm.includes('base') || sNorm.includes('completa') || sNorm.includes('paciente') || sNorm.includes('cohorte')
+            ? 1.5
+            : 0;
+
+      const maxScanRows = Math.min(15, rows.length - 1);
+      for (let rIdx = 0; rIdx < maxScanRows; rIdx++) {
+        const candidateRow = rows[rIdx];
+        if (!Array.isArray(candidateRow)) continue;
+        const nonEmpty = candidateRow.filter(
+          (cell) => cell !== null && cell !== undefined && String(cell).trim() !== ''
+        ).length;
+        if (nonEmpty < 3) continue;
+
+        const cols = cleanAndDedupColumns(candidateRow);
+        const colScore = this.scoreHeaderColumns(cols);
+        const totalScore = colScore * 10 + nameBonus + Math.min(rows.length - rIdx, 50000) / 100000 - rIdx * 0.05;
+
+        if (!bestChoice || totalScore > bestChoice.totalScore) {
+          bestChoice = {
+            sheetName: sName,
+            rows,
+            headerRowIdx: rIdx,
+            columns: cols,
+            colScore,
+            totalScore,
+          };
+        }
       }
     }
-    if (!targetSheet) {
-      targetSheet =
-        this.sheetNames.find(
-          (s) =>
-            s.toLowerCase().includes('base') ||
-            s.toLowerCase().includes('completa') ||
-            s.toLowerCase().includes('paciente')
-        ) || this.sheetNames[0];
+
+    if (!bestChoice) {
+      throw new Error(
+        `Ninguna hoja del archivo (${this.sheetNames.join(', ')}) contiene encabezados y registros clínicos válidos.`
+      );
     }
 
-    if (!targetSheet) {
-      throw new Error('El libro Excel no contiene hojas válidas.');
-    }
-
-    const sheet = workbook.Sheets[targetSheet];
-    const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: null });
-    if (rows.length < 2) {
-      throw new Error(`La hoja "${targetSheet}" no contiene registros clínicos.`);
-    }
-
-    const headerRow = rows[0] || [];
-    this.columns = cleanAndDedupColumns(headerRow);
+    const targetSheet = bestChoice.sheetName;
+    const rows = bestChoice.rows;
+    const headerRowIdx = bestChoice.headerRowIdx;
+    this.targetSheetName = targetSheet;
+    this.headerRowNumber = headerRowIdx + 1;
+    this.columns = bestChoice.columns;
     this.validateSchema();
 
     const findColIdx = (keywords: string[], defaultIdx?: number): number => {
@@ -326,19 +425,22 @@ export class ClinicalDataEngine {
       return -1;
     };
 
-    const idxFechaIng = findColIdx(['FECHADEINGRESO', 'FECHA_INGRESO', 'FECHA_ING'], 1);
-    const idxAno = findColIdx(['ANO_INGRESO', 'ANOINGRESO', 'ANIO_INGRESO', 'ANO', 'ANIO'], 2);
-    const idxMes = findColIdx(['MES_INGRESO', 'MESINGRESO', 'MES'], 3);
-    const idxEps = findColIdx(['11NOMBREEPS', 'NOMBREEPS', 'NOMBRE_EPS', 'EPS', 'ASEGURADOR'], 4);
-    const idxAgrup = findColIdx(['AGRUPADOR', 'DIAGNOSTICO', 'TUMOR', 'CIE10', 'NEOPLASIA'], 5);
+    const idxPacienteId = findColIdx(['IDENTIFICACION', 'DOCUMENTO', 'CEDULA', 'PACIENTE', 'NUMERO_ID', 'ID'], 0);
+    const idxFechaIng = findColIdx(['FECHADEINGRESO', 'FECHA_INGRESO', 'FECHA_ING', 'INGRESO'], 1);
+    const idxAno = findColIdx(['ANO_INGRESO', 'ANOINGRESO', 'ANIO_INGRESO', 'ANO', 'ANIO', 'YEAR'], 2);
+    const idxMes = findColIdx(['MES_INGRESO', 'MESINGRESO', 'MES', 'MONTH'], 3);
+    const idxEps = findColIdx(['11NOMBREEPS', 'NOMBREEPS', 'NOMBRE_EPS', 'EPS', 'ASEGURADOR', 'ENTIDAD'], 4);
+    const idxAgrup = findColIdx(['AGRUPADOR', 'DIAGNOSTICO', 'TUMOR', 'CIE10', 'NEOPLASIA', 'CANCER'], 5);
     const idxPrio = findColIdx(['PRIORIDAD', 'PRIORIZADO', 'PRIO']);
     const idxDx = findColIdx(['18FECHACONFIRMACION', 'CONFIRMACION', 'FECHA_DX', 'FECHADX']);
     const idxEdad = findColIdx(['EDAD']);
     const idxSexo = findColIdx(['SEXO', 'GENERO']);
     const idxDepto = findColIdx(['DEPARTAMENTO', 'DEPTO', 'DPTO']);
     const idxObj = findColIdx(['41OBEJTIVO', '41OBJETIVO', 'OBJETIVO', 'INTENCION']);
-    const idxRegimen = this.columns.indexOf('REGIMEN');
-    const idxEstadio = this.columns.indexOf('CLASIFICACION_DEL_ESTADIO');
+    const idxRegimen = this.columns.findIndex((c) => c === 'REGIMEN' || c.includes('REGIMEN'));
+    const idxEstadio = this.columns.findIndex(
+      (c) => c === 'CLASIFICACION_DEL_ESTADIO' || (c.includes('CLASIFICACION') && c.includes('ESTADIO')) || c.includes('ESTADIO')
+    );
     const idxTipoReg = this.columns.findIndex(
       (c) => (c.includes('INC') && c.includes('PREV')) || c.includes('INCIDENCIA') || c.includes('INCENCIA_O_PREVALENCIA')
     );
@@ -348,23 +450,23 @@ export class ClinicalDataEngine {
     );
     const idxRecol = this.columns.findIndex((c) => c.includes('23FECHARECOLECCION') || c.includes('RECOLECCION'));
     const idxRepo = this.columns.findIndex((c) => c.includes('24FECHAREPORTE') || c.includes('REPORTEMALIGNIDAD'));
-    const idxHer2 = this.columns.findIndex((c) => c.includes('33RESULTADOULTIMOHER2') || c.includes('RESULTADOULTIMOHER2'));
+    const idxHer2 = this.columns.findIndex((c) => c.includes('33RESULTADOULTIMOHER2') || c.includes('RESULTADOULTIMOHER2') || c.includes('HER2'));
     const idxMun = this.columns.findIndex((c) => c.includes('MUNICIPIO'));
 
     const records: ClinicalRecord[] = [];
-    for (let i = 1; i < rows.length; i++) {
+    for (let i = headerRowIdx + 1; i < rows.length; i++) {
       const row = rows[i];
       if (!row || row.every((cell) => cell === null || cell === undefined || String(cell).trim() === '')) {
         continue;
       }
 
-      const pacienteId = String(row[0] ?? '').trim();
+      const pacienteId = idxPacienteId >= 0 ? String(row[idxPacienteId] ?? '').trim() : String(row[0] ?? '').trim();
       const fechaIngDate = idxFechaIng >= 0 ? parseExcelDate(row[idxFechaIng]) : null;
       const anoNum = idxAno >= 0 ? toNumber(row[idxAno]) : null;
-      const mesNum = idxMes >= 0 ? toNumber(row[idxMes]) : null;
+      const mesNum = idxMes >= 0 ? parseMesNumber(row[idxMes]) : null;
 
       const anoIngreso = anoNum !== null ? Math.trunc(anoNum) : fechaIngDate ? fechaIngDate.getUTCFullYear() : 0;
-      const mesIngreso = mesNum !== null ? Math.trunc(mesNum) : fechaIngDate ? fechaIngDate.getUTCMonth() + 1 : 0;
+      const mesIngreso = mesNum !== null ? mesNum : fechaIngDate ? fechaIngDate.getUTCMonth() + 1 : 0;
 
       const rawEps = idxEps >= 0 && row[idxEps] != null ? String(row[idxEps]).trim().toUpperCase() : 'SIN ASIGNAR';
       const epsCanonica = mapEps(rawEps);
@@ -441,22 +543,21 @@ export class ClinicalDataEngine {
       });
     }
 
+    if (records.length === 0) {
+      throw new Error(
+        `La hoja "${targetSheet}" (encabezado en fila ${this.headerRowNumber}) no contiene filas de pacientes con datos.`
+      );
+    }
+
     this.records = records;
     const elapsed = ((Date.now() - t0) / 1000).toFixed(2);
     console.log(
-      `[INOOS] Base "${path.basename(this.excelPath)}" (hoja "${targetSheet}") cargada: ${records.length} registros en ${elapsed}s.`
+      `[INOOS] Base "${path.basename(this.excelPath)}" (hoja "${targetSheet}", fila encabezado ${this.headerRowNumber}) cargada: ${records.length} registros en ${elapsed}s.`
     );
   }
 
   private validateSchema(): void {
-    const criticalGroups: Array<[string[], string]> = [
-      [['IDENTIFICACION', 'DOCUMENTO', 'PACIENTE', 'CEDULA', 'ID'], 'IDENTIFICACION'],
-      [['FECHADEINGRESO', 'FECHA_INGRESO', 'INGRESO', 'FECHA'], 'FECHA_INGRESO'],
-      [['ANO', 'ANIO', 'YEAR'], 'ANO'],
-      [['MES', 'MONTH'], 'MES'],
-      [['NOMBREEPS', 'NOMBRE_EPS', 'EPS', 'ASEGURADOR'], 'NOMBREEPS'],
-      [['AGRUPADOR', 'DIAGNOSTICO', 'TUMOR', 'CIE10'], 'AGRUPADOR'],
-    ];
+    const criticalGroups = this.getCriticalColumnGroups();
 
     const missing: string[] = [];
     for (const [kwList, label] of criticalGroups) {
@@ -464,7 +565,10 @@ export class ClinicalDataEngine {
       if (!found) missing.push(label);
     }
     if (missing.length >= 4) {
-      throw new Error(`Validación fallida: faltan columnas críticas en la base: ${missing.join(', ')}`);
+      const previewCols = this.columns.slice(0, 8).join(', ') || 'ninguna';
+      throw new Error(
+        `Validación fallida en hoja "${this.targetSheetName}" (fila ${this.headerRowNumber}): faltan columnas críticas (${missing.join(', ')}). Hojas encontradas: ${this.sheetNames.join(', ')}. Columnas detectadas: ${previewCols}.`
+      );
     }
   }
 

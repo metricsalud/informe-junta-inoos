@@ -81,6 +81,18 @@ function saveMonthlyRegistry(registry: MonthlyRegistry): void {
   }
 }
 
+const SUPPORTED_EXCEL_EXTS = ['.xlsx', '.xlsm', '.xls', '.xlsb'];
+
+function isSupportedExcelFilename(name: string): boolean {
+  const lower = String(name || '').toLowerCase();
+  return SUPPORTED_EXCEL_EXTS.some((ext) => lower.endsWith(ext));
+}
+
+function sanitizeUploadFilename(rawName: string): string {
+  const base = path.basename(rawName || 'base_oncologica.xlsx').replace(/[\r\n<>:"/\\|?*]/g, '_').trim();
+  return base || 'base_oncologica.xlsx';
+}
+
 function loadMonthlyRegistry(): MonthlyRegistry {
   let registry: MonthlyRegistry = {};
   if (fs.existsSync(MONTHLY_REGISTRY_FILE)) {
@@ -116,7 +128,7 @@ function loadMonthlyRegistry(): MonthlyRegistry {
   // 2. Archivos presentes en uploads/
   if (fs.existsSync(UPLOAD_FOLDER)) {
     for (const f of fs.readdirSync(UPLOAD_FOLDER)) {
-      if ((f.endsWith('.xlsx') || f.endsWith('.xlsm')) && !f.startsWith('~$')) {
+      if (isSupportedExcelFilename(f) && !f.startsWith('~$') && !f.startsWith('__tmp_')) {
         const fpath = path.join(UPLOAD_FOLDER, f);
         const { mes, ano } = detectarMesAnoArchivo(f);
         const k = `${ano}_${mes.toLowerCase()}`;
@@ -289,8 +301,8 @@ const storage = multer.diskStorage({
     cb(null, UPLOAD_FOLDER);
   },
   filename: (_req, file, cb) => {
-    const safeName = path.basename(file.originalname || 'base_oncologica.xlsx').replace(/[\r\n]/g, '');
-    cb(null, safeName);
+    const safeName = sanitizeUploadFilename(file.originalname || 'base_oncologica.xlsx');
+    cb(null, `__tmp_${Date.now()}_${safeName}`);
   },
 });
 
@@ -541,80 +553,135 @@ app.get('/api/kpis', (req: Request, res: Response) => {
   }
 });
 
-app.post('/api/upload', upload.single('file'), (req: Request, res: Response) => {
-  const file = req.file;
-  if (!file) {
-    res.status(400).json({ error: 'No se envió ningún archivo' });
-    return;
-  }
-
-  const lowerName = file.originalname.toLowerCase();
-  if (!lowerName.endsWith('.xlsx') && !lowerName.endsWith('.xlsm')) {
-    try {
-      fs.unlinkSync(file.path);
-    } catch {
-      // ignore
+app.post('/api/upload', (req: Request, res: Response) => {
+  upload.single('file')(req, res, (uploadErr: unknown) => {
+    if (uploadErr) {
+      const errObj = uploadErr as { code?: string; message?: string };
+      if (errObj.code === 'LIMIT_FILE_SIZE') {
+        res.status(413).json({
+          status: 'error',
+          error: 'El archivo supera el límite máximo permitido de 200 MB.',
+        });
+        return;
+      }
+      res.status(400).json({
+        status: 'error',
+        error: `Error al recibir el archivo en el servidor: ${errObj.message || 'fallo en la subida multiparte'}`,
+      });
+      return;
     }
-    res.status(400).json({ error: 'El archivo debe ser un Excel (.xlsx o .xlsm)' });
-    return;
-  }
 
-  const reqMes = typeof req.body?.mes === 'string' ? req.body.mes : undefined;
-  const reqAno = req.body?.ano;
-  const detected = detectarMesAnoArchivo(file.originalname);
+    const file = req.file;
+    if (!file) {
+      res.status(400).json({ status: 'error', error: 'No se envió ningún archivo.' });
+      return;
+    }
 
-  const mesFinal = reqMes && MESES_NOMBRES.includes(reqMes) ? reqMes : detected.mes;
-  const parsedAno = reqAno ? parseInt(String(reqAno), 10) : NaN;
-  const anoFinal = Number.isFinite(parsedAno) ? parsedAno : detected.ano;
+    const cleanupTempFile = (targetPath: string) => {
+      try {
+        if (targetPath && fs.existsSync(targetPath)) fs.unlinkSync(targetPath);
+      } catch {
+        // ignore cleanup errors
+      }
+    };
 
-  const savePathAbs = path.resolve(file.path);
-  clearCachesForPath(savePathAbs);
+    const tempPathAbs = path.resolve(file.path);
+    const cleanOrigName = sanitizeUploadFilename(file.originalname);
 
-  const registry = loadMonthlyRegistry();
-  const monthKey = `${anoFinal}_${mesFinal.toLowerCase()}`;
-  registry[monthKey] = {
-    key: monthKey,
-    mes: mesFinal,
-    ano: anoFinal,
-    filename: file.filename,
-    filepath: savePathAbs,
-    is_default: false,
-    updated_at: new Date().toISOString(),
-  };
+    if (!isSupportedExcelFilename(cleanOrigName)) {
+      cleanupTempFile(tempPathAbs);
+      res.status(400).json({
+        status: 'error',
+        error: `Formato no soportado ("${cleanOrigName}"). Sube un archivo Excel válido (.xlsx, .xlsm, .xls o .xlsb).`,
+      });
+      return;
+    }
 
-  const newState: ActiveState = {
-    filepath: savePathAbs,
-    filename: file.filename,
-    mes: mesFinal,
-    ano: anoFinal,
-    is_default: false,
-    sin_base: false,
-  };
-  saveActiveState(newState);
-  Object.assign(CURRENT_ACTIVE, newState);
+    const reqMes = typeof req.body?.mes === 'string' ? req.body.mes : undefined;
+    const reqAno = req.body?.ano;
+    const detected = detectarMesAnoArchivo(cleanOrigName);
 
-  try {
-    const engine = getEngine(savePathAbs, mesFinal, anoFinal);
-    const totalReg = engine ? engine.records.length : 0;
-    registry[monthKey].total_registros = totalReg;
+    const mesFinal = reqMes && MESES_NOMBRES.includes(reqMes) ? reqMes : detected.mes;
+    const parsedAno = reqAno ? parseInt(String(reqAno), 10) : NaN;
+    const anoFinal = Number.isFinite(parsedAno) ? parsedAno : detected.ano;
+
+    // 1. Validar y parsear el archivo temporal ANTES de modificar el estado activo o el catálogo
+    let engine: ClinicalDataEngine;
+    try {
+      engine = new ClinicalDataEngine(tempPathAbs, mesFinal, anoFinal);
+    } catch (err) {
+      console.error('[INOOS] Error al procesar Excel:', err);
+      cleanupTempFile(tempPathAbs);
+      res.status(422).json({
+        status: 'error',
+        error: (err as Error).message || 'Error desconocido al analizar el archivo Excel.',
+      });
+      return;
+    }
+
+    // 2. Promover archivo temporal validado al nombre definitivo en uploads/
+    const finalPathAbs = path.resolve(path.join(UPLOAD_FOLDER, cleanOrigName));
+    try {
+      clearCachesForPath(finalPathAbs);
+      if (fs.existsSync(finalPathAbs) && finalPathAbs !== tempPathAbs) {
+        fs.unlinkSync(finalPathAbs);
+      }
+      fs.renameSync(tempPathAbs, finalPathAbs);
+    } catch (moveErr) {
+      console.error('[INOOS] Error moviendo archivo validado:', moveErr);
+      cleanupTempFile(tempPathAbs);
+      res.status(500).json({
+        status: 'error',
+        error: `No se pudo almacenar el archivo validado en el servidor: ${(moveErr as Error).message}`,
+      });
+      return;
+    }
+
+    const stat = fs.statSync(finalPathAbs);
+    const cacheKey = `${finalPathAbs}_${stat.mtimeMs}_${mesFinal}_${anoFinal}`;
+    ENGINE_CACHE.set(cacheKey, engine);
+
+    const totalReg = engine.records.length;
+    const registry = loadMonthlyRegistry();
+    const monthKey = `${anoFinal}_${mesFinal.toLowerCase()}`;
+    registry[monthKey] = {
+      key: monthKey,
+      mes: mesFinal,
+      ano: anoFinal,
+      filename: cleanOrigName,
+      filepath: finalPathAbs,
+      is_default: false,
+      updated_at: new Date().toISOString(),
+      total_registros: totalReg,
+    };
     saveMonthlyRegistry(registry);
+
+    const newState: ActiveState = {
+      filepath: finalPathAbs,
+      filename: cleanOrigName,
+      mes: mesFinal,
+      ano: anoFinal,
+      is_default: false,
+      sin_base: false,
+    };
+    saveActiveState(newState);
+    Object.assign(CURRENT_ACTIVE, newState);
 
     res.json({
       status: 'success',
       message: `Base de ${mesFinal} ${anoFinal} cargada e indexada correctamente`,
-      filename: file.filename,
-      filepath: savePathAbs,
+      filename: cleanOrigName,
+      filepath: finalPathAbs,
       detected_mes: mesFinal,
       detected_ano: anoFinal,
       corte_display: `Corte: ${mesFinal} ${anoFinal}`,
       total_registros: totalReg,
+      sheet_name: engine.targetSheetName,
+      header_row: engine.headerRowNumber,
       month_key: monthKey,
       monthly_registry: registry,
     });
-  } catch (err) {
-    console.error('[INOOS] Error al procesar Excel:', err);
-    res.status(500).json({ error: `Error al procesar el Excel: ${(err as Error).message}` });
-  }
+  });
 });
 
 app.post('/api/generate', async (req: Request, res: Response) => {
