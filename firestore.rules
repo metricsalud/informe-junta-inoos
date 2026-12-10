@@ -1,0 +1,242 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 1 / Global Safety Net: Default-deny catch-all FIRST
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==========================================
+    // PHASE 3: HARDENED GLOBAL PRIMITIVES
+    // ==========================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPeriodKey(key) {
+      return key is string && key.size() >= 6 && key.size() <= 40 && key.matches('^[0-9]{4}_[a-z]+$');
+    }
+
+    function isValidOptionalPeriodKey(key) {
+      return key is string && key.size() <= 40 && key.matches('^(|[0-9]{4}_[a-z]+)$');
+    }
+
+    function parentUserExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    // ==========================================
+    // VALIDATION BLUEPRINTS (Anti-Update-Gap)
+    // ==========================================
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'lastActivePeriodKey', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'lastActivePeriodKey', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() <= 120
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && isValidOptionalPeriodKey(data.lastActivePeriodKey)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMonthlySnapshot(data, userId, periodKey) {
+      return data.keys().hasAll([
+          'periodKey', 'mes', 'ano', 'filename', 'totalRegistros', 'ownerId',
+          'kpisSummary', 'filterOptions', 'dashboardMetrics', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'periodKey', 'mes', 'ano', 'filename', 'totalRegistros', 'ownerId',
+          'kpisSummary', 'filterOptions', 'dashboardMetrics', 'createdAt', 'updatedAt'
+        ])
+        && isValidPeriodKey(data.periodKey)
+        && data.periodKey == periodKey
+        && data.mes is string
+        && data.mes.size() >= 4
+        && data.mes.size() <= 20
+        && data.ano is int
+        && data.ano >= 2020
+        && data.ano <= 2040
+        && data.filename is string
+        && data.filename.size() >= 1
+        && data.filename.size() <= 200
+        && data.totalRegistros is int
+        && data.totalRegistros >= 0
+        && data.totalRegistros <= 500000
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.kpisSummary is map
+        && data.kpisSummary.keys().size() <= 20
+        && data.filterOptions is map
+        && data.filterOptions.keys().size() <= 20
+        && data.dashboardMetrics is map
+        && data.dashboardMetrics.keys().size() <= 25
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReportHistory(data, userId, reportId) {
+      return data.keys().hasAll([
+          'reportId', 'periodKey', 'mes', 'ano', 'outputFilename', 'sourceFilename',
+          'slidesCount', 'fileSizeMb', 'durationSeconds', 'totalRegistros', 'ownerId', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'reportId', 'periodKey', 'mes', 'ano', 'outputFilename', 'sourceFilename',
+          'slidesCount', 'fileSizeMb', 'durationSeconds', 'totalRegistros', 'ownerId', 'createdAt'
+        ])
+        && isValidId(data.reportId)
+        && data.reportId == reportId
+        && isValidPeriodKey(data.periodKey)
+        && data.mes is string
+        && data.mes.size() >= 4
+        && data.mes.size() <= 20
+        && data.ano is int
+        && data.ano >= 2020
+        && data.ano <= 2040
+        && data.outputFilename is string
+        && data.outputFilename.size() >= 1
+        && data.outputFilename.size() <= 200
+        && data.sourceFilename is string
+        && data.sourceFilename.size() >= 1
+        && data.sourceFilename.size() <= 200
+        && data.slidesCount is int
+        && data.slidesCount >= 1
+        && data.slidesCount <= 500
+        && data.fileSizeMb is number
+        && data.fileSizeMb >= 0
+        && data.fileSizeMb <= 500
+        && data.durationSeconds is number
+        && data.durationSeconds >= 0
+        && data.durationSeconds <= 3600
+        && data.totalRegistros is int
+        && data.totalRegistros >= 0
+        && data.totalRegistros <= 500000
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    // ==========================================
+    // COLLECTION 1: Private User Profiles (PII Isolated)
+    // ==========================================
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update workspace state or refresh profile name
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'lastActivePeriodKey', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      // ==========================================
+      // COLLECTION 2: Monthly Clinical Snapshots
+      // ==========================================
+      match /monthlySnapshots/{periodKey} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidPeriodKey(periodKey);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidPeriodKey(periodKey)
+          && isValidMonthlySnapshot(incoming(), userId, periodKey)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidPeriodKey(periodKey)
+          && isValidMonthlySnapshot(incoming(), userId, periodKey)
+          && incoming().ownerId == existing().ownerId
+          && incoming().periodKey == existing().periodKey
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId)
+          && (
+            // Action: Replace/refresh monthly cohort analytics snapshot
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'mes', 'ano', 'filename', 'totalRegistros',
+              'kpisSummary', 'filterOptions', 'dashboardMetrics', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidPeriodKey(periodKey)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // ==========================================
+      // COLLECTION 3: Immutable Report Generation History
+      // ==========================================
+      match /reportHistory/{reportId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(reportId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(reportId)
+          && isValidReportHistory(incoming(), userId, reportId)
+          && incoming().createdAt == request.time
+          && parentUserExists(userId);
+
+        // Audit records are immutable once emitted
+        allow update: if false;
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(reportId)
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}

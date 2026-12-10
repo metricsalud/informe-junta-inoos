@@ -7,6 +7,9 @@
   <title>INOOS | Cohorte Oncológica</title>
   <meta name="description"
     content="Tablero analítico multidimensional de la Cohorte Oncológica INOOS - Instituto Oncológico Ospedale con indicadores calculados 100% de la base y benchmarking oficial.">
+  <meta property="og:title" content="INOOS | Cohorte Oncológica">
+  <meta property="og:description"
+    content="Tablero analítico multidimensional de la Cohorte Oncológica INOOS - Instituto Oncológico Ospedale con indicadores calculados 100% de la base y benchmarking oficial.">
 
   <!-- Immediate Theme Initialization (Evita flash de estilo, por defecto claro) -->
   <script>
@@ -27,7 +30,7 @@
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 
   <!-- Chart.js Local con Fallback a CDN -->
-  <script src="{{ url_for('static', filename='js/chart.umd.min.js') }}"></script>
+  <script src="/static/js/chart.umd.min.js"></script>
   <script>
     if (typeof Chart === 'undefined') {
       console.warn('[INOOS] Chart.js local no disponible, recurriendo a CDN...');
@@ -36,8 +39,8 @@
   </script>
 
   <!-- Custom Styles -->
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=20261029_2">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}?v=20261029_2">
+  <link rel="stylesheet" href="/static/css/style.css?v=20261029_2">
+  <link rel="stylesheet" href="/static/css/dashboard.css?v=20261029_2">
 </head>
 
 <body>
@@ -46,7 +49,7 @@
   <nav class="navbar">
     <div class="brand-container">
       <div class="brand-logo-wrapper">
-        <img src="{{ url_for('static', filename='img/logo-inoos.png') }}" onerror="this.src='https://inoos.com.co/wp-content/uploads/2025/02/inoos-instituto-oncologico-ospedale.png'" alt="INOOS Logo" class="brand-logo-img">
+        <img src="/static/img/logo-inoos.png" onerror="this.src='https://inoos.com.co/wp-content/uploads/2025/02/inoos-instituto-oncologico-ospedale.png'" alt="INOOS Logo" class="brand-logo-img">
         <div class="brand-company-sub">Instituto Oncológico Ospedale</div>
       </div>
       <div class="brand-divider"></div>
@@ -62,6 +65,8 @@
     </div>
 
     <div class="navbar-actions">
+      <div id="cloud-auth-widget" class="cloud-auth-widget"></div>
+
       <button id="theme-toggle-btn" class="theme-toggle-btn" type="button" aria-label="Cambiar tema de color" title="Alternar entre modo claro y oscuro">
         <i class="fa-solid fa-moon" id="theme-icon"></i>
         <span id="theme-label">Modo Oscuro</span>
@@ -69,7 +74,7 @@
 
       <div class="status-badge" id="system-status" title="Cambiar base de datos activa" style="position: relative; cursor: pointer;">
         <div class="status-dot"></div>
-        <span id="active-file-indicator">{{ default_excel }}</span>
+        <span id="active-file-indicator"><%= default_excel %></span>
         <i class="fa-solid fa-chevron-down" style="font-size: 0.72rem; margin-left: 5px; opacity: 0.8;"></i>
         <select id="select-active-file-dashboard" style="position: absolute; opacity: 0; width: 100%; height: 100%; left: 0; top: 0; cursor: pointer;" title="Seleccionar base de datos activa">
           <option value="">Cargando bases...</option>
@@ -189,6 +194,9 @@
 
   <!-- Main Container -->
   <main class="dashboard-main">
+
+    <!-- Cloud Snapshot Mode Banner -->
+    <div id="cloud-mode-banner" class="cloud-mode-banner" style="display: none;"></div>
 
     <!-- KPI Executive Summary Cards (100% calculadas de la base) -->
     <section class="kpi-banner">
@@ -681,8 +689,9 @@
   </footer>
 
   <!-- Scripts -->
-  <script src="{{ url_for('static', filename='js/offline-storage.js') }}"></script>
-  <script src="{{ url_for('static', filename='js/dashboard.js') }}?v=20261103_1"></script>
+  <script type="module" src="/static/js/firebase-cloud.js"></script>
+  <script src="/static/js/offline-storage.js"></script>
+  <script src="/static/js/dashboard.js?v=20261103_1"></script>
 </body>
 
 </html>

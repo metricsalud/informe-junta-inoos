@@ -68,6 +68,9 @@ document.addEventListener('DOMContentLoaded', () => {
   let lastTopNeoplasiasData = null;
   let lastDashboardData = null;
   let topChartOrientation = 'x'; // 'x' para barras verticales con línea por encima, 'y' para horizontal
+  let cloudSnapshots = {};
+  let activeCloudSnapshotKey = null;
+  const cloudModeBanner = document.getElementById('cloud-mode-banner');
 
   // Paleta de Colores Institucional INOOS
   const COLOR_LILA = '#8158A1';
@@ -153,12 +156,58 @@ document.addEventListener('DOMContentLoaded', () => {
   // 0. Sincronización y Selector de Base Activa
   const selectDashboardFile = document.getElementById('select-active-file-dashboard');
 
+  function setCloudModeBanner(snap) {
+    if (!cloudModeBanner) return;
+    if (!snap) {
+      cloudModeBanner.style.display = 'none';
+      cloudModeBanner.innerHTML = '';
+      return;
+    }
+    cloudModeBanner.style.display = 'flex';
+    cloudModeBanner.innerHTML = `
+      <div>
+        <i class="fa-solid fa-cloud" style="color: var(--secondary); margin-right: 6px;"></i>
+        <strong>Modo Consulta en la Nube (Firestore):</strong> Visualizando el corte guardado <strong>${snap.mes} ${snap.ano}</strong> (${snap.filename}).
+        Para aplicar filtros cruzados en tiempo real o exportar CSV, adjunta el archivo Excel en el Generador.
+      </div>
+      <a href="/"><i class="fa-solid fa-file-excel"></i> Adjuntar Excel</a>
+    `;
+  }
+
+  function applyFilterOptionsToSelects(opts) {
+    if (!opts) return;
+    if (activeFileInd && opts.active_filename) activeFileInd.textContent = opts.active_filename;
+    if (activeCorteBadge && opts.mes_corte && opts.ano_corte) {
+      activeCorteBadge.textContent = `Corte Clínico: ${opts.mes_corte} ${opts.ano_corte}`;
+    }
+
+    const repopulate = (sel, defaultLabel, items) => {
+      if (!sel || !items) return;
+      const prev = sel.value;
+      sel.innerHTML = `<option value="ALL">${defaultLabel}</option>`;
+      items.forEach((val) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = val;
+        sel.appendChild(opt);
+      });
+      if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
+        sel.value = prev;
+      }
+    };
+
+    repopulate(selectEps, 'Todas las EPS (Consolidado)', opts.eps || []);
+    repopulate(selectAgrupador, 'Todos los Tipos (25 Neoplasias)', opts.agrupadores || []);
+    repopulate(selectRegimen, 'Todos los Regímenes', (opts.regimenes || []).filter((r) => r !== 'Todos'));
+    repopulate(selectDepto, 'Todos', opts.departamentos || []);
+  }
+
   async function syncDashboardFiles() {
     try {
       let res = await fetch('/api/files');
       let data = await res.json();
 
-      // Si el servidor no tiene bases (ej. contenedor reiniciado en Render), auto-restaurar desde IndexedDB
+      // Si el servidor no tiene bases, auto-restaurar desde IndexedDB local
       if ((!data.files || data.files.length === 0) && typeof getAllFilesFromClientStorage === 'function') {
         const localFiles = await getAllFilesFromClientStorage();
         if (localFiles && localFiles.length > 0) {
@@ -175,8 +224,17 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       }
 
+      // Cargar snapshots mensuales desde Firestore si hay sesión iniciada
+      cloudSnapshots = {};
+      if (window.InoosCloud && window.InoosCloud.isAuthenticated()) {
+        try {
+          cloudSnapshots = await window.InoosCloud.loadMonthlySnapshots();
+        } catch (err) {
+          console.warn('[INOOS Dashboard] Aviso cargando snapshots desde Firestore:', err);
+        }
+      }
+
       if (data && data.status === 'success') {
-        // Verificar preferencia en localStorage
         const lastActiveName = localStorage.getItem('inoos_last_active_filename');
         if (lastActiveName && data.files && data.files.length > 0) {
           const matched = data.files.find(f => f.filename === lastActiveName);
@@ -190,18 +248,45 @@ document.addEventListener('DOMContentLoaded', () => {
           }
         }
 
-        if (data.active && data.active.filename && activeFileInd) {
-          activeFileInd.textContent = data.active.filename;
+        const serverFiles = data.files || [];
+        const cloudOnlyEntries = Object.entries(cloudSnapshots)
+          .filter(([k]) => !serverFiles.some((f) => f.key === k))
+          .map(([k, snap]) => ({
+            key: k,
+            filepath: `cloud:${k}`,
+            filename: snap.filename,
+            mes: snap.mes,
+            ano: snap.ano,
+            cloudOnly: true,
+          }));
+
+        const allOptions = [...serverFiles, ...cloudOnlyEntries];
+
+        if (data.active && data.active.filename) {
+          activeCloudSnapshotKey = null;
+          if (activeFileInd) activeFileInd.textContent = data.active.filename;
           localStorage.setItem('inoos_last_active_filename', data.active.filename);
+        } else if (cloudOnlyEntries.length > 0) {
+          const savedMonthKey = localStorage.getItem('inoos_last_active_month_key');
+          const picked = (savedMonthKey && cloudSnapshots[savedMonthKey]) ? savedMonthKey : cloudOnlyEntries[0].key;
+          activeCloudSnapshotKey = picked;
+          if (activeFileInd && cloudSnapshots[picked]) {
+            activeFileInd.textContent = `☁️ ${cloudSnapshots[picked].filename}`;
+          }
+        } else {
+          activeCloudSnapshotKey = null;
         }
 
-        if (selectDashboardFile && data.files) {
+        if (selectDashboardFile) {
           selectDashboardFile.innerHTML = '';
-          data.files.forEach(f => {
+          allOptions.forEach(f => {
             const opt = document.createElement('option');
             opt.value = f.filepath;
-            opt.textContent = `${f.filename} (${f.mes} ${f.ano})`;
-            if (data.active && (f.filepath === data.active.filepath || f.filename === data.active.filename)) {
+            const prefix = f.cloudOnly ? '☁️ ' : '';
+            opt.textContent = `${prefix}${f.filename} (${f.mes} ${f.ano})`;
+            if (!activeCloudSnapshotKey && data.active && (f.filepath === data.active.filepath || f.filename === data.active.filename)) {
+              opt.selected = true;
+            } else if (activeCloudSnapshotKey && f.filepath === `cloud:${activeCloudSnapshotKey}`) {
               opt.selected = true;
             }
             selectDashboardFile.appendChild(opt);
@@ -219,6 +304,21 @@ document.addEventListener('DOMContentLoaded', () => {
     selectDashboardFile.addEventListener('change', async () => {
       const selectedPath = selectDashboardFile.value;
       if (!selectedPath) return;
+
+      if (selectedPath.startsWith('cloud:')) {
+        const key = selectedPath.replace('cloud:', '');
+        activeCloudSnapshotKey = key;
+        const snap = cloudSnapshots[key];
+        if (snap) {
+          localStorage.setItem('inoos_last_active_month_key', key);
+          if (activeFileInd) activeFileInd.textContent = `☁️ ${snap.filename}`;
+          await initFilters();
+          await refreshDashboard();
+        }
+        return;
+      }
+
+      activeCloudSnapshotKey = null;
       try {
         if (cohortCounter) cohortCounter.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Cambiando a ${selectDashboardFile.options[selectDashboardFile.selectedIndex].text}...`;
         const res = await fetch('/api/set_active_file', {
@@ -239,63 +339,42 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // 1. Cargar Opciones Iniciales de Filtro desde la Base
+  // 1. Cargar Opciones Iniciales de Filtro desde la Base o Firestore
   async function initFilters() {
+    if (activeCloudSnapshotKey && cloudSnapshots[activeCloudSnapshotKey]) {
+      const snap = cloudSnapshots[activeCloudSnapshotKey];
+      applyFilterOptionsToSelects({
+        ...(snap.filterOptions || {}),
+        active_filename: `☁️ ${snap.filename}`,
+        mes_corte: snap.mes,
+        ano_corte: snap.ano,
+      });
+      return;
+    }
+
     try {
-      console.log('[INOOS Dashboard] Consultando opciones de filtro en /api/dashboard/filters...');
       const res = await fetch('/api/dashboard/filters');
-      if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+      if (!res.ok) {
+        const keys = Object.keys(cloudSnapshots);
+        if (keys.length > 0) {
+          activeCloudSnapshotKey = keys[0];
+          const snap = cloudSnapshots[activeCloudSnapshotKey];
+          applyFilterOptionsToSelects({
+            ...(snap.filterOptions || {}),
+            active_filename: `☁️ ${snap.filename}`,
+            mes_corte: snap.mes,
+            ano_corte: snap.ano,
+          });
+          return;
+        }
+        throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+      }
       const rawText = await res.text();
       const cleanText = rawText.replace(/:\s*NaN\b/g, ': null').replace(/:\s*Infinity\b/g, ': null');
       const data = JSON.parse(cleanText);
 
       if (data.status === 'success' && data.options) {
-        const opts = data.options;
-        if (activeFileInd && opts.active_filename) activeFileInd.textContent = opts.active_filename;
-        if (activeCorteBadge && opts.mes_corte && opts.ano_corte) {
-          activeCorteBadge.textContent = `Corte Clínico: ${opts.mes_corte} ${opts.ano_corte}`;
-        }
-
-        // Llenar EPS dinámicamente si no están llenas
-        if (selectEps && selectEps.options.length <= 1 && opts.eps) {
-          opts.eps.forEach(eps => {
-            const opt = document.createElement('option');
-            opt.value = eps;
-            opt.textContent = eps;
-            selectEps.appendChild(opt);
-          });
-        }
-
-        // Llenar Agrupadores
-        if (selectAgrupador && selectAgrupador.options.length <= 1 && opts.agrupadores) {
-          opts.agrupadores.forEach(ag => {
-            const opt = document.createElement('option');
-            opt.value = ag;
-            opt.textContent = ag;
-            selectAgrupador.appendChild(opt);
-          });
-        }
-
-        // Llenar Regímenes
-        if (selectRegimen && selectRegimen.options.length <= 1 && opts.regimenes) {
-          opts.regimenes.filter(r => r !== 'Todos').forEach(r => {
-            const opt = document.createElement('option');
-            opt.value = r;
-            opt.textContent = r;
-            selectRegimen.appendChild(opt);
-          });
-        }
-
-        // Llenar Departamentos
-        if (selectDepto && selectDepto.options.length <= 1 && opts.departamentos) {
-          opts.departamentos.forEach(d => {
-            const opt = document.createElement('option');
-            opt.value = d;
-            opt.textContent = d;
-            selectDepto.appendChild(opt);
-          });
-        }
-        console.log('[INOOS Dashboard] Filtros sincronizados exitosamente.');
+        applyFilterOptionsToSelects(data.options);
       }
     } catch (err) {
       console.error('[INOOS Dashboard] Error al inicializar filtros:', err);
@@ -331,14 +410,40 @@ document.addEventListener('DOMContentLoaded', () => {
     if (cardPrio && cardPrio.textContent === '-') cardPrio.innerHTML = `<span style="font-size:1.5rem;opacity:0.6;"><i class="fa-solid fa-spinner fa-spin"></i></span>`;
   }
 
-  // 3. Cargar y Actualizar los Datos del Tablero desde el Backend
+  function renderFullDashboardPayload(data) {
+    lastDashboardData = data;
+    try { updateKPIs(data.kpis); } catch (e) { console.error('[INOOS Dashboard] Error en updateKPIs:', e); }
+    try { updateTopNeoplasiasChart(data.top10_agrupadores); } catch (e) { console.error('[INOOS Dashboard] Error en updateTopNeoplasiasChart:', e); }
+    try { updateEpsPieChart(data.eps_distribucion); } catch (e) { console.error('[INOOS Dashboard] Error en updateEpsPieChart:', e); }
+    try { updatePrioridadPieChart(data.kpis); } catch (e) { console.error('[INOOS Dashboard] Error en updatePrioridadPieChart:', e); }
+    try { updateAgrupadoresTable(data.agrupadores_todos || []); } catch (e) { console.error('[INOOS Dashboard] Error en updateAgrupadoresTable:', e); }
+    try { updateBenchmarkingTab(data.benchmarking_cac, data.mama_biomarcadores); } catch (e) { console.error('[INOOS Dashboard] Error en updateBenchmarkingTab:', e); }
+    try { updateEstadificacionYOportunidad(data); } catch (e) { console.error('[INOOS Dashboard] Error en updateEstadificacionYOportunidad:', e); }
+    try { updateDemografiaTab(data); } catch (e) { console.error('[INOOS Dashboard] Error en updateDemografiaTab:', e); }
+    try { updatePacientesTable(data.pacientes_sample || []); } catch (e) { console.error('[INOOS Dashboard] Error en updatePacientesTable:', e); }
+  }
+
+  // 3. Cargar y Actualizar los Datos del Tablero (Backend en vivo o Snapshot Firestore)
   async function refreshDashboard() {
     if (isFetching) return;
     isFetching = true;
     showLoadingState();
 
+    // Si estamos visualizando un snapshot guardado en Firestore (sin Excel en disco)
+    if (activeCloudSnapshotKey && cloudSnapshots[activeCloudSnapshotKey]) {
+      try {
+        const snap = cloudSnapshots[activeCloudSnapshotKey];
+        setCloudModeBanner(snap);
+        if (snap.dashboardMetrics) {
+          renderFullDashboardPayload(snap.dashboardMetrics);
+        }
+      } finally {
+        isFetching = false;
+      }
+      return;
+    }
+
     const filters = getActiveFilters();
-    console.log('[INOOS Dashboard] Consultando métricas con filtros:', filters);
 
     try {
       const res = await fetch('/api/dashboard/data', {
@@ -348,92 +453,39 @@ document.addEventListener('DOMContentLoaded', () => {
       });
 
       if (!res.ok) {
+        // Fallback inmediato a Firestore si el servidor reinició y existe un snapshot en la nube
+        const cloudKeys = Object.keys(cloudSnapshots);
+        if (res.status === 404 && cloudKeys.length > 0) {
+          activeCloudSnapshotKey = cloudKeys[0];
+          const snap = cloudSnapshots[activeCloudSnapshotKey];
+          setCloudModeBanner(snap);
+          if (snap.dashboardMetrics) {
+            renderFullDashboardPayload(snap.dashboardMetrics);
+          }
+          return;
+        }
         throw new Error(`HTTP ${res.status}: ${res.statusText}`);
       }
 
-      // Lectura segura con saneamiento anti-NaN garantizado
+      setCloudModeBanner(null);
       const rawText = await res.text();
       const cleanText = rawText
         .replace(/:\s*NaN\b/g, ': null')
         .replace(/:\s*Infinity\b/g, ': null')
         .replace(/:\s*-Infinity\b/g, ': null');
       const data = JSON.parse(cleanText);
-      console.log('[INOOS Dashboard] Datos calculados recibidos exitosamente.');
 
       if (data.status === 'success') {
-        lastDashboardData = data;
-        // 1. Tarjetas Ejecutivas Principales
-        try {
-          updateKPIs(data.kpis);
-        } catch (e) {
-          console.error('[INOOS Dashboard] Error en updateKPIs:', e);
-        }
-
-        // 2. Gráfico Top 10 Neoplasias
-        try {
-          updateTopNeoplasiasChart(data.top10_agrupadores);
-        } catch (e) {
-          console.error('[INOOS Dashboard] Error en updateTopNeoplasiasChart:', e);
-        }
-
-        // 3. Gráfico EPS
-        try {
-          updateEpsPieChart(data.eps_distribucion);
-        } catch (e) {
-          console.error('[INOOS Dashboard] Error en updateEpsPieChart:', e);
-        }
-
-        // 4. Gráfico Prioridad CAC
-        try {
-          updatePrioridadPieChart(data.kpis);
-        } catch (e) {
-          console.error('[INOOS Dashboard] Error en updatePrioridadPieChart:', e);
-        }
-
-        // 5. Tabla Censo de 25 Agrupadores
-        try {
-          updateAgrupadoresTable(data.agrupadores_todos || []);
-        } catch (e) {
-          console.error('[INOOS Dashboard] Error en updateAgrupadoresTable:', e);
-        }
-
-        // 6. Pestaña 2: Benchmarking CAC / INC
-        try {
-          updateBenchmarkingTab(data.benchmarking_cac, data.mama_biomarcadores);
-        } catch (e) {
-          console.error('[INOOS Dashboard] Error en updateBenchmarkingTab:', e);
-        }
-
-        // 7. Pestaña 3: Estadificación & Oportunidad Real
-        try {
-          updateEstadificacionYOportunidad(data);
-        } catch (e) {
-          console.error('[INOOS Dashboard] Error en updateEstadificacionYOportunidad:', e);
-        }
-
-        // 8. Pestaña 4: Demografía & Territorios
-        try {
-          updateDemografiaTab(data);
-        } catch (e) {
-          console.error('[INOOS Dashboard] Error en updateDemografiaTab:', e);
-        }
-
-        // 9. Pestaña 5: Explorador de Pacientes
-        try {
-          updatePacientesTable(data.pacientes_sample || []);
-        } catch (e) {
-          console.error('[INOOS Dashboard] Error en updatePacientesTable:', e);
-        }
-
-        console.log('[INOOS Dashboard] Todos los componentes del tablero renderizados exitosamente.');
+        renderFullDashboardPayload(data);
       } else {
-        alert('Aviso del motor clínico: ' + (data.error || 'No se pudieron calcular las métricas'));
+        if (cohortCounter) {
+          cohortCounter.innerHTML = `<i class="fa-solid fa-triangle-exclamation" style="color:#F59E0B;"></i> ${data.error || 'No se pudieron calcular las métricas'}`;
+        }
       }
     } catch (err) {
       console.error('[INOOS Dashboard] Error en refreshDashboard:', err);
       if (cohortCounter) {
         if (err.message && (err.message.includes('404') || err.message.includes('No encontrado') || err.message.includes('no disponible'))) {
-          // Intentar auto-restaurar desde IndexedDB si hay archivos locales guardados en el navegador
           if (typeof getAllFilesFromClientStorage === 'function') {
             try {
               const localFiles = await getAllFilesFromClientStorage();
@@ -444,6 +496,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const restResult = await restoreFileToServer(fileToRestore);
                 if (restResult && restResult.status === 'success') {
                   cohortCounter.innerHTML = `<i class="fa-solid fa-check" style="color:#34D399;"></i> Base restaurada. Calculando...`;
+                  isFetching = false;
                   await syncDashboardFiles();
                   await initFilters();
                   await refreshDashboard();
@@ -1347,9 +1400,19 @@ document.addEventListener('DOMContentLoaded', () => {
   // ==========================================
   initThemeToggle();
   async function init() {
+    if (window.InoosCloud && typeof window.InoosCloud.waitForAuthReady === 'function') {
+      await window.InoosCloud.waitForAuthReady();
+    }
     await syncDashboardFiles();
     await initFilters();
     await refreshDashboard();
   }
+
+  window.addEventListener('inoos-auth-changed', async () => {
+    await syncDashboardFiles();
+    await initFilters();
+    await refreshDashboard();
+  });
+
   init();
 });
